@@ -77,12 +77,22 @@ namespace {
             throw std::runtime_error("made-up failure");
         return {{"/etc/pam.d/sudo.pacnew", "/etc/locale.gen.pacnew", "/etc/mkinitcpio.conf.pacnew"},
                 {"python-installer", "go"},
-                {"a", "b"},
-                2'700'000'000};
+                548'000,
+                {{"a", "b"}, {}, 7'960'000'000},
+                {{"yay"}, 4'700'000'000},
+                {{.id = "r", .name = "org.freedesktop.Platform.GL.default 25.08"},
+                 {.id = "s", .name = "org.freedesktop.Platform.codecs-extra 25.08-extra"}},
+                967'000'000};
     }
 
     // Stops at the point the scenario is named after. A question waits for its answer, then finishes.
-    std::vector<Result> update(const std::vector<Step>&, Observer& o) {
+    std::vector<Result> update(const std::vector<Step>& steps, Observer& o) {
+        if (steps.front().id == DOWNLOADS && scenario == "pending") {
+            std::vector<Result> all;
+            for (const Step& s : steps)
+                all.push_back({s.id, Result::Done, ""});
+            return all;
+        }
         o.log("update app/org.gnome.clocks/x86_64/stable");
         o.progress(0.4, "Updating 2 of 5: Clocks");
         g_autoptr(GCancellable) token = g_cancellable_new();

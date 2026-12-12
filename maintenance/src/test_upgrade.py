@@ -351,14 +351,42 @@ def test_orphans():
 
 def test_clean_cache():
     w = World()
+    w.install(w.package("a", "5-1"))
     cache = w.root / "cache"
-    for v in range(1, 6):
-        (cache / f"a-{v}-1-any.pkg.tar.zst").write_text("x")
-        (cache / f"a-{v}-1-any.pkg.tar.zst.sig").write_text("x")
+    for name in ("a", "gone"):
+        for v in range(1, 6):
+            (cache / f"{name}-{v}-1-any.pkg.tar.zst").write_text("x")
+            (cache / f"{name}-{v}-1-any.pkg.tar.zst.sig").write_text("x")
     (cache / "keep me").write_text("x")
+    outside = w.dir / "outside"
+    outside.mkdir()
+    (outside / "file").write_text("x")
+    (cache / "download-x1").mkdir(mode=0o700)
+    (cache / "download-x1" / "half.part").write_text("x")
+    (cache / "download-x1" / "link").symlink_to(outside)
+    (cache / "download-link").symlink_to(outside)
+
+    def left():
+        return sorted(p.name for p in cache.iterdir())
+
+    # Never under a running pacman.
+    before = left()
+    (w.db / "db.lck").touch()
+    assert request(w, type="clean_cache")[-1]["outcome"] == "failed" and left() == before
+    (w.db / "db.lck").unlink()
+    assert request(w, type="clean_cache")[-1]["outcome"] == "done" and not w.locked()
+    kept = [f"a-{v}-1-any.pkg.tar.zst{s}" for v in (4, 5) for s in ("", ".sig")]
+    assert left() == sorted(["keep me", "download-link"] + kept), left()
+    assert (outside / "file").exists()
+
+
+def test_cache_that_is_a_repository():
+    w = World()
+    cache = w.root / "cache"
+    for name in ("mine-1-1-any.pkg.tar.zst", "mine-2-1-any.pkg.tar.zst", "mine.db"):
+        (cache / name).write_text("x")
     assert request(w, type="clean_cache")[-1]["outcome"] == "done"
-    left = sorted(p.name for p in cache.iterdir())
-    assert left == sorted(["keep me"] + [f"a-{v}-1-any.pkg.tar.zst{s}" for v in (3, 4, 5) for s in ("", ".sig")]), left
+    assert len(list(cache.iterdir())) == 3
 
 
 SLOW = "post_upgrade() { echo started; sleep 1; echo yes > /tmp/finished; }\n"

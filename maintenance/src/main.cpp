@@ -50,18 +50,16 @@ namespace {
         for (const News& n : status.news)
             printf("News: %s  %s\n", n.title.c_str(), n.link.c_str());
 
-        try {
-            const Cleanup c = find_cleanup();
-            char* size = g_format_size(static_cast<guint64>(c.old_packages_size));
-            printf("Config files to merge: %zu\nUnused packages: %zu\nOld cached packages: %zu (%s)\n",
-                   c.config_files.size(),
-                   c.orphans.size(),
-                   c.old_packages.size(),
-                   size);
-            g_free(size);
-        } catch (const std::exception& e) {
-            g_warning("cleanup: %s", e.what());
-        }
+        const Cleanup c = find_cleanup();
+        const auto line = [](const char* what, size_t count, int64_t size) {
+            g_autofree char* text = g_format_size(static_cast<guint64>(size));
+            printf("%s: %zu (%s)\n", what, count, text);
+        };
+        printf("Config files to merge: %zu\n", c.config_files.size());
+        line("Old package downloads", c.old_packages.files.size(), c.old_packages.size);
+        line("AUR build folders", c.build_files.dirs.size(), c.build_files.size);
+        line("Unused Flatpak runtimes", c.runtimes.size(), c.runtimes_size);
+        line("Unused packages", c.orphans.size(), c.orphans_size);
         return status.failed() ? 1 : 0;
     }
 

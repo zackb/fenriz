@@ -449,15 +449,31 @@ namespace fenriz::maintenance {
 
     void clean_cache(const PacmanConfig& config, Observer& observer) {
         observer.progress(0, "Deleting old downloads");
-        const OldPackages old = find_old_packages(config);
+        const Alpm alpm(config, config.db_path);
+        // Holds pacman's lock, so that nothing is taken from under a running one.
+        struct Hold {
+            alpm_handle_t* handle;
+            ~Hold() { alpm_trans_release(handle); }
+        };
+        if (alpm_trans_init(alpm.get(), 0) < 0)
+            throw std::runtime_error(explain(alpm, nullptr));
+        const Hold hold{alpm.get()};
+
+        const OldPackages old = find_old_packages(config, alpm);
         size_t failed = 0;
-        for (const std::string& path : old.files) {
+        const auto remove = [&](const std::string& path) {
             std::error_code err;
             observer.log("deleting " + path);
-            std::filesystem::remove(path, err);
+            std::filesystem::remove_all(path, err);
             failed += static_cast<bool>(err);
+        };
+        for (const std::string& path : old.files) {
+            remove(path);
+            std::error_code err;
             std::filesystem::remove(path + ".sig", err); // most have none
         }
+        for (const std::string& path : old.abandoned)
+            remove(path);
         if (failed)
             throw std::runtime_error("Could not delete " + std::to_string(failed) + " files");
     }

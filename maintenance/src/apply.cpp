@@ -1,12 +1,14 @@
 #include "apply.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <stdexcept>
 
 #include "aur_build.hpp"
 #include "desktop.hpp"
 #include "lock.hpp"
 #include "root.hpp"
+#include "system.hpp"
 
 namespace fenriz::maintenance {
 
@@ -34,20 +36,47 @@ namespace fenriz::maintenance {
                 apply_flatpak(step.items, observer);
             else if (step.id == FIRMWARE)
                 apply_firmware(step.items, observer);
-            else if (step.id == ORPHANS) {
-                std::string text = "These packages were installed for others, and nothing needs them any more: ";
-                for (size_t i = 0; i < step.items.size(); i++)
-                    text += (i ? ", " : "") + step.items[i].name;
-                if (observer.ask({text + ".", {"Cancel", "Remove"}, 0}) != 1)
-                    throw Declined{};
+            else if (step.id == ORPHANS)
                 root.remove_orphans(names(step.items), observer, token);
-            } else if (step.id == DOWNLOADS)
+            else if (step.id == RUNTIMES)
+                remove_runtimes(step.items, observer);
+            else if (step.id == BUILD_FILES)
+                remove_build_files(observer);
+            else if (step.id == DOWNLOADS)
                 root.clean_cache(observer, token);
             else
                 throw std::runtime_error("Unknown step");
         }
 
     } // namespace
+
+    void remove_build_files(Observer& observer) {
+        namespace fs = std::filesystem;
+        g_autoptr(GCancellable) token = g_cancellable_new();
+        observer.stoppable(token);
+        const std::vector<std::string> dirs = find_build_files().dirs;
+        size_t failed = 0;
+        for (size_t i = 0; i < dirs.size(); i++) {
+            if (g_cancellable_is_cancelled(token))
+                throw Stopped{};
+            observer.progress(static_cast<double>(i) / static_cast<double>(dirs.size()), "Deleting AUR build files");
+            observer.log("deleting " + dirs[i]);
+            std::error_code err;
+            // Go and others write-protect the folders they download into. Each is opened up before it is entered.
+            const auto open_up = [](const fs::path& dir) {
+                std::error_code ignored;
+                fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add | fs::perm_options::nofollow, ignored);
+            };
+            open_up(dirs[i]);
+            for (auto f = fs::recursive_directory_iterator(dirs[i], err); !err && f != fs::end(f); f.increment(err))
+                if (std::error_code ignored; fs::is_directory(f->symlink_status(ignored)))
+                    open_up(f->path());
+            fs::remove_all(dirs[i], err);
+            failed += static_cast<bool>(err);
+        }
+        if (failed)
+            throw std::runtime_error("Could not delete " + std::to_string(failed) + " folders");
+    }
 
     std::vector<Result> run_steps(const std::vector<Step>& steps, const Apply& apply, Observer& observer) {
         std::vector<Result> results;

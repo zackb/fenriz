@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <stdexcept>
@@ -157,8 +158,19 @@ static void package_cache() {
                                             "download-x.part",
                                             "x.pkg.tar.zst",
                                             "-.pkg.tar.zst"};
-    assert((superseded(files, 2) == std::vector<std::string>{"a-b-1.9-1-x86_64.pkg.tar.zst"}));
-    assert(superseded(files, 3).empty());
+    const auto old = [&files](const std::map<std::string, std::string>& installed) {
+        auto out = superseded(files, installed);
+        std::ranges::sort(out);
+        return out;
+    };
+    const std::string newest = "a-b-1:0.1-1-x86_64.pkg.tar.zst", previous = "a-b-1.10-1-x86_64.pkg.tar.zst",
+                      oldest = "a-b-1.9-1-x86_64.pkg.tar.zst", other = "a-2-1-any.pkg.tar.xz";
+    assert((old({{"a", "2-1"}, {"a-b", "1:0.1-1"}}) == std::vector{oldest}));
+    // An installed version stays, however old.
+    assert(old({{"a", "2-1"}, {"a-b", "1.9-1"}}).empty());
+    // Nothing stays of what is not installed.
+    assert((old({{"a-b", "1:0.1-1"}}) == std::vector{other, oldest}));
+    assert(old({}).size() == 4);
 }
 
 int main() {

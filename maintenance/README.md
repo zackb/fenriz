@@ -11,8 +11,9 @@ firmware, and whether to restart. Works in any desktop; [fenriz](../README.md) i
   remove, is asked in plain language. Closing the window does not stop it.
 - **AUR:** shows what changed in the build scripts and builds exactly what you reviewed. An update is ticked for you
   only when nothing but the version and checksums changed.
-- **Clean up:** merge `.pacnew` files, remove unused packages, and delete old downloads, keeping the newest three of
-  each package.
+- **Free up space:** lists what can go and how much it frees: old package downloads, what yay and paru left behind,
+  Flatpak runtimes no app needs, and packages nothing depends on. Each installed package keeps its newest two downloads.
+- **Merge** `.pacnew` files in your own diff program.
 
 Nothing is installed without your say, and the window never runs as root: package changes go through a separate process
 that asks for your password.

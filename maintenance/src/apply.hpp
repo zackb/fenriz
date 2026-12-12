@@ -61,10 +61,16 @@ namespace fenriz::maintenance {
     // message fit to show. What was installed before a failure stays installed.
     void apply_flatpak(const std::vector<Item>& items, Observer& observer);
     void apply_firmware(const std::vector<Item>& items, Observer& observer);
+    // Removes those that are still unused.
+    void remove_runtimes(const std::vector<Item>& items, Observer& observer);
+    // Deletes what find_build_files() lists.
+    void remove_build_files(Observer& observer);
 
     // Steps that are no source of updates.
     inline constexpr const char* ORPHANS = "orphans"; // items are packages to remove
     inline constexpr const char* DOWNLOADS = "downloads";
+    inline constexpr const char* RUNTIMES = "runtimes"; // items are Flatpak refs to remove
+    inline constexpr const char* BUILD_FILES = "build files";
 
     struct Step {
         std::string id; // a source, or one of the above

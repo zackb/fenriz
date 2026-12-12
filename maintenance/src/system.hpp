@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -17,26 +18,42 @@ namespace fenriz::maintenance {
     // When pacman last touched the installed packages, in seconds since the epoch.
     int64_t packages_changed();
 
+    // Cached package files, except the newest two and the installed version of each installed package.
+    struct OldPackages {
+        std::vector<std::string> files;     // paths, without their signatures
+        std::vector<std::string> abandoned; // folders of interrupted downloads, which only root can look into
+        int64_t size = 0;                   // bytes, of the files with their signatures
+    };
+
+    // What AUR helpers leave behind after building.
+    struct BuildFiles {
+        std::vector<std::string> dirs;
+        int64_t size = 0; // bytes on disk
+    };
+
     struct Cleanup {
         std::vector<std::string> config_files; // .pacnew files waiting to be merged
-        std::vector<std::string> orphans;      // dependencies nothing needs any more
-        std::vector<std::string> old_packages; // cached package files beyond the newest few
-        int64_t old_packages_size = 0;         // bytes
+        // What can be removed, with sizes in bytes.
+        std::vector<std::string> orphans; // dependencies nothing needs any more
+        int64_t orphans_size = 0;
+        OldPackages old_packages;
+        BuildFiles build_files;
+        std::vector<Item> runtimes; // Flatpak runtimes no app needs
+        int64_t runtimes_size = 0;
     };
-    // Reads the package database and cache; call it off the main thread. Throws std::runtime_error.
+    // Reads the package database and walks the caches; call it off the main thread. What cannot be read is logged and
+    // left out.
     Cleanup find_cleanup();
 
     // Dependencies that nothing needs any more, with those that only such packages need.
     std::vector<std::string> find_orphans(const Alpm& alpm);
 
-    // Cached package files beyond the newest few of each package.
-    struct OldPackages {
-        std::vector<std::string> files; // paths, without their signatures
-        int64_t size = 0;               // bytes, with them
-    };
-    OldPackages find_old_packages(const PacmanConfig& config);
+    OldPackages find_old_packages(const PacmanConfig& config, const Alpm& alpm);
 
-    // Of `files` (names, not paths), the ones beyond the newest `keep` versions of each package.
-    std::vector<std::string> superseded(const std::vector<std::string>& files, size_t keep);
+    // Of `files` (names, not paths), the ones find_old_packages() lists. `installed` has the version of each package.
+    std::vector<std::string> superseded(const std::vector<std::string>& files,
+                                        const std::map<std::string, std::string>& installed);
+
+    BuildFiles find_build_files();
 
 } // namespace fenriz::maintenance

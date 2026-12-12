@@ -40,6 +40,7 @@ namespace fenriz::maintenance {
         // Shows what is cached and refreshes it if it is stale.
         void present();
         void show_review();
+        void show_disk();
         // Installs what is ticked on the review page.
         void start_update();
 
@@ -66,7 +67,14 @@ namespace fenriz::maintenance {
         void update();
         void update_packages();
         void update_firmware();
+        void update_disk();
         void update_system();
+        // What removing this would free, in bytes.
+        int64_t reclaimable(const std::string& id) const;
+        bool can_clean(const std::string& id) const;
+        GtkWidget* build_disk();
+        void update_disk_selection();
+        void start_cleanup();
         void update_checked();
         GtkWidget* build_changes();
         void fill_review(bool keep_ticks);
@@ -113,13 +121,17 @@ namespace fenriz::maintenance {
         GtkWidget* spinner_ = nullptr;
         GtkWidget* headline_ = nullptr;
         GtkWidget* checked_ = nullptr;
-        Section packages_, firmware_, system_;
+        Section packages_, firmware_, disk_, system_;
         GtkWidget* review_button_ = nullptr;
         GtkWidget* review_ = nullptr; // the groups
         GtkWidget* review_scroll_ = nullptr;
         GtkWidget* selection_ = nullptr;
         GtkWidget* apply_ = nullptr;
         std::map<std::string, GtkWidget*> checks_; // source id -> check button, while the review is showing
+
+        GtkWidget* cleanups_ = nullptr; // the groups on the disk page
+        GtkWidget* reclaim_ = nullptr;
+        std::map<std::string, GtkWidget*> disk_checks_; // cleanup id -> check button
 
         std::map<std::string, Changes> changes_; // package base and new version -> changes
         bool loading_changes_ = false;

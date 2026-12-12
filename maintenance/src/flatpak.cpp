@@ -3,6 +3,7 @@
 #include <flatpak/flatpak.h>
 
 #include <algorithm>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 
@@ -197,6 +198,7 @@ namespace fenriz::maintenance {
             GCancellable* token;
             std::map<std::string, std::string> names; // ref -> what the user knows it by
             double base, share;                       // this installation's part of the step
+            const char* verb;                         // "Updating"
             guint total = 0, started = 0;
             std::string current = {};
             std::vector<std::string> failures = {};
@@ -213,8 +215,8 @@ namespace fenriz::maintenance {
             void report(double fraction) const {
                 const double done = total ? (started - 1 + fraction) / total : 0;
                 observer.progress(base + share * done,
-                                  "Updating " + std::to_string(started) + " of " + std::to_string(total) + ": " +
-                                      current);
+                                  std::string(verb) + " " + std::to_string(started) + " of " + std::to_string(total) +
+                                      ": " + current);
             }
         };
 
@@ -262,14 +264,20 @@ namespace fenriz::maintenance {
             return TRUE;
         }
 
-        void update_installation(FlatpakInstallation* installation, const std::vector<Item>& items, Run& run) {
+        using Add = std::function<gboolean(FlatpakTransaction*, const char* ref, GError**)>;
+
+        // `add` says what to do with each item.
+        void run_transaction(FlatpakInstallation* installation,
+                             const std::vector<Item>& items,
+                             const Add& add,
+                             Run& run) {
             GError* err = nullptr;
             FlatpakTransaction* transaction = flatpak_transaction_new_for_installation(installation, nullptr, &err);
             if (!transaction)
                 throw std::runtime_error(take(err));
             flatpak_transaction_add_default_dependency_sources(transaction);
             for (const Item& item : items) {
-                if (!flatpak_transaction_add_update(transaction, item.id.c_str(), nullptr, nullptr, &err))
+                if (!add(transaction, item.id.c_str(), &err))
                     run.failures.push_back(item.name + ": " + take(std::exchange(err, nullptr)));
                 run.names[item.id] = item.name;
             }
@@ -312,49 +320,104 @@ namespace fenriz::maintenance {
             return found;
         }
 
+        // The unused refs of one installation. The caller owns the array.
+        GPtrArray* list_unused(FlatpakInstallation* installation) {
+            GError* err = nullptr;
+            GPtrArray* refs = flatpak_installation_list_unused_refs(installation, nullptr, nullptr, &err);
+            if (!refs)
+                throw std::runtime_error(take(err));
+            return refs;
+        }
+
+        bool is_unused(FlatpakInstallation* installation, const Item& item) {
+            g_autoptr(GPtrArray) refs = list_unused(installation);
+            for (guint i = 0; i < refs->len; i++) {
+                g_autofree char* id = flatpak_ref_format_ref(static_cast<FlatpakRef*>(refs->pdata[i]));
+                if (item.id == id)
+                    return true;
+            }
+            return false;
+        }
+
+        void transact(const std::vector<Item>& items, Observer& observer, bool remove) {
+            const Installations installations;
+            std::vector<std::pair<FlatpakInstallation*, std::vector<Item>>> work;
+            size_t found = 0;
+            for (guint i = 0; i < installations.list->len; i++) {
+                auto* installation = static_cast<FlatpakInstallation*>(installations.list->pdata[i]);
+                std::vector<Item> here;
+                std::ranges::copy_if(items, std::back_inserter(here), [&](const Item& item) {
+                    return holds(installation, item) && (!remove || is_unused(installation, item));
+                });
+                found += here.size();
+                if (!here.empty())
+                    work.emplace_back(installation, std::move(here));
+            }
+            if (!found)
+                throw std::runtime_error(remove ? "These runtimes are gone already, or in use again"
+                                                : "These apps are no longer installed");
+            const Add add = [remove](FlatpakTransaction* transaction, const char* ref, GError** err) {
+                return remove ? flatpak_transaction_add_uninstall(transaction, ref, err)
+                              : flatpak_transaction_add_update(transaction, ref, nullptr, nullptr, err);
+            };
+
+            g_autoptr(GCancellable) token = g_cancellable_new();
+            observer.stoppable(token);
+            std::vector<std::string> failures;
+            double base = 0;
+            for (const auto& [installation, here] : work) {
+                const double share = static_cast<double>(here.size()) / static_cast<double>(found);
+                Run run{observer, token, {}, base, share, remove ? "Removing" : "Updating"};
+                try {
+                    if (!remove)
+                        require_network(installation, token); // without one, libflatpak blames a missing runtime
+                } catch (const std::runtime_error&) {
+                    if (g_cancellable_is_cancelled(token))
+                        throw Stopped{};
+                    throw;
+                }
+                run_transaction(installation, here, add, run);
+                failures.insert(failures.end(), run.failures.begin(), run.failures.end());
+                base += share;
+            }
+            if (failures.empty())
+                return;
+            std::string what;
+            for (const std::string& f : failures)
+                what += (what.empty() ? "" : "\n") + f;
+            throw std::runtime_error(what);
+        }
+
     } // namespace
 
     void apply_flatpak(const std::vector<Item>& items, Observer& observer) {
         observer.progress(0, "Preparing Flatpak updates");
+        transact(items, observer, false);
+    }
+
+    void remove_runtimes(const std::vector<Item>& items, Observer& observer) {
+        observer.progress(0, "Removing unused Flatpak runtimes");
+        transact(items, observer, true);
+    }
+
+    Runtimes find_unused_runtimes() {
+        Runtimes unused;
         const Installations installations;
-        std::vector<std::pair<FlatpakInstallation*, std::vector<Item>>> work;
-        size_t found = 0;
         for (guint i = 0; i < installations.list->len; i++) {
             auto* installation = static_cast<FlatpakInstallation*>(installations.list->pdata[i]);
-            std::vector<Item> here;
-            std::ranges::copy_if(
-                items, std::back_inserter(here), [&](const Item& item) { return holds(installation, item); });
-            found += here.size();
-            if (!here.empty())
-                work.emplace_back(installation, std::move(here));
-        }
-        if (!found)
-            throw std::runtime_error("These apps are no longer installed");
-
-        g_autoptr(GCancellable) token = g_cancellable_new();
-        observer.stoppable(token);
-        std::vector<std::string> failures;
-        double base = 0;
-        for (const auto& [installation, here] : work) {
-            const double share = static_cast<double>(here.size()) / static_cast<double>(found);
-            Run run{observer, token, {}, base, share};
-            try {
-                require_network(installation, token); // without one, libflatpak blames a missing runtime
-            } catch (const std::runtime_error&) {
-                if (g_cancellable_is_cancelled(token))
-                    throw Stopped{};
-                throw;
+            g_autoptr(GPtrArray) refs = list_unused(installation);
+            for (guint j = 0; j < refs->len; j++) {
+                auto* ref = static_cast<FlatpakRef*>(refs->pdata[j]);
+                g_autofree char* id = flatpak_ref_format_ref(ref);
+                const std::string name = flatpak_ref_get_name(ref);
+                unused.items.push_back({.id = id,
+                                        .name = name + " " + flatpak_ref_get_branch(ref),
+                                        .scope = flatpak_installation_get_is_user(installation) ? "user" : "system"});
+                unused.size +=
+                    static_cast<int64_t>(flatpak_installed_ref_get_installed_size(FLATPAK_INSTALLED_REF(ref)));
             }
-            update_installation(installation, here, run);
-            failures.insert(failures.end(), run.failures.begin(), run.failures.end());
-            base += share;
         }
-        if (failures.empty())
-            return;
-        std::string what;
-        for (const std::string& f : failures)
-            what += (what.empty() ? "" : "\n") + f;
-        throw std::runtime_error(what);
+        return unused;
     }
 
 } // namespace fenriz::maintenance
