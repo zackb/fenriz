@@ -127,6 +127,22 @@ namespace {
         return status;
     }
 
+    constexpr const char* USAGE =
+        "Usage: fenriz-maintenance [OPTION]\n"
+        "\n"
+        "Reviews and installs updates from the Arch repositories, the AUR, Flatpak and firmware.\n"
+        "Without an option, opens the window.\n"
+        "\n"
+        "  --check       check for updates now and print them; installs nothing\n"
+        "  --bar         run as a fenriz-bar plugin; in fenriz-desktop.conf:\n"
+        "                  plugin = maintenance, fenriz-maintenance --bar\n"
+        "  -h, --help    show this help\n"
+        "\n"
+        "Run by the system, not by hand:\n"
+        "  --background  check if the last one is old, and notify about anything new; started by\n"
+        "                fenriz-maintenance.timer and .path, which the window turns on under System\n"
+        "  --root        change packages as root for the window, which starts it through pkexec\n";
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -140,6 +156,7 @@ int main(int argc, char** argv) {
         return root();
     if (argc == 1)
         return window(argv[0]);
-    fprintf(stderr, "usage: fenriz-maintenance [--check | --bar]\n");
-    return 2;
+    const bool help = argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"));
+    fputs(USAGE, help ? stdout : stderr);
+    return help ? 0 : 2;
 }
