@@ -2,6 +2,8 @@
 
 #include <json-glib/json-glib.h>
 
+#include <algorithm>
+#include <cstring>
 #include <stdexcept>
 
 #include "check.hpp"
@@ -9,6 +11,11 @@
 #include "pacman.hpp"
 
 namespace fenriz::maintenance {
+
+    bool is_package_name(const std::string& name) {
+        return !name.empty() && name[0] != '-' && name[0] != '.' &&
+               std::ranges::all_of(name, [](unsigned char c) { return g_ascii_isalnum(c) || strchr("@._+-", c); });
+    }
 
     std::map<std::string, Item> parse_aur_info(const std::string& json) {
         JsonNode* node = json_from_string(json.c_str(), nullptr);
@@ -32,7 +39,8 @@ namespace fenriz::maintenance {
             item.id = item.name = json_object_get_string_member_with_default(o, "Name", "");
             item.new_version = json_object_get_string_member_with_default(o, "Version", "");
             item.description = json_object_get_string_member_with_default(o, "Description", "");
-            if (!item.name.empty() && !item.new_version.empty())
+            item.base = json_object_get_string_member_with_default(o, "PackageBase", item.name.c_str());
+            if (!item.name.empty() && !item.new_version.empty() && is_package_name(item.base))
                 out[item.name] = std::move(item);
         }
         json_node_unref(node);

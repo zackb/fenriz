@@ -3,10 +3,12 @@
 #include <stdexcept>
 
 #include "aur.hpp"
+#include "aur_build.hpp"
 #include "firmware.hpp"
 #include "flatpak.hpp"
 #include "news.hpp"
 #include "pacman.hpp"
+#include "srcinfo.hpp"
 #include "system.hpp"
 
 using namespace fenriz::maintenance;
@@ -63,6 +65,41 @@ static void aur_info() {
     assert(parse_aur_info(R"({"results":[]})").empty());
     assert(throws([] { parse_aur_info("<html>"); }));
     assert(throws([] { parse_aur_info(R"({"error":"Too many","results":[]})"); }));
+}
+
+static void srcinfo() {
+    const SrcInfo i = parse_srcinfo("pkgbase = b\n\tpkgver = 1.2\n\tpkgrel = 3\n\tepoch = 2\n\tmakedepends = go\n"
+                                    "\tcheckdepends_x86_64 = bats\n\tcheckdepends_aarch64 = nope\n"
+                                    "\tdepends = glibc>=2.1\n\tvalidpgpkeys = AB\n\n"
+                                    "pkgname = b\n\tprovides = c=1\n\n"
+                                    "pkgname = b-doc\n\tdepends = \n",
+                                    "x86_64");
+    assert(i.version == "2:1.2-3" && i.pgp_keys.size() == 1);
+    assert((i.build == std::vector<std::string>{"go", "bats", "glibc>=2.1"}));
+    assert(i.packages.size() == 2);
+    assert((i.packages[0].depends == std::vector<std::string>{"glibc>=2.1"}));
+    assert((i.packages[0].provides == std::vector<std::string>{"c=1", "b"}));
+    assert(i.packages[1].depends.empty());
+    assert(dependency_name("glibc>=2.1") == "glibc" && dependency_name("a") == "a");
+    assert(is_package_name("gtk4-layer-shell+x@1._") && !is_package_name("../x") && !is_package_name("-x") &&
+           !is_package_name(""));
+}
+
+static void routine_changes() {
+    const std::string head =
+        "diff --git a/PKGBUILD b/PKGBUILD\nindex 1..2 100644\n--- a/PKGBUILD\n+++ b/PKGBUILD\n@@ -1 +1 @@\n";
+    const std::string sum(64, 'a');
+    assert(is_routine(head + " pkgname=x\n-pkgver=1.0\n+pkgver=1.1\n-pkgrel=2\n+pkgrel=1\n"));
+    assert(is_routine(head + "-sha256sums=('" + sum + "'\n+sha256sums_x86_64=('" + sum + "')\n+  '" + sum + "')\n"));
+    assert(!is_routine(head + "+pkgver=$(curl evil)\n"));
+    assert(!is_routine(head + "+pkgver=1; curl evil\n"));
+    assert(!is_routine(head + "+sha256sums=('SKIP')\n"));
+    assert(!is_routine(head + "+sha256sums=('" + sum + "') curl\n"));
+    assert(!is_routine(head + "+source=(x)\n"));
+    // Lines that look like the file header are changes too.
+    assert(!is_routine(head + "--- evil\n") && !is_routine(head + "+++ evil\n"));
+    assert(!is_routine("diff --git a/x.install b/x.install\nindex 1..2\n"));
+    assert(!is_routine("diff --git a/PKGBUILD b/PKGBUILD\nnew file mode 100644\n"));
 }
 
 static void appstream() {
@@ -132,4 +169,6 @@ int main() {
     release_notes();
     package_cache();
     flash_progress();
+    srcinfo();
+    routine_changes();
 }

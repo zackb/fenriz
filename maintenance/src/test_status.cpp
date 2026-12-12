@@ -1,5 +1,6 @@
 #include <cassert>
 
+#include "background.hpp"
 #include "status.hpp"
 
 using namespace fenriz::maintenance;
@@ -7,7 +8,7 @@ using namespace fenriz::maintenance;
 static Source good(size_t n) {
     Source s{State::Ok, 100, {}, {}};
     for (size_t i = 0; i < n; i++)
-        s.items.push_back({"id", "name \"quoted\"", "1", "2", "desc", "line\nline", "user", true});
+        s.items.push_back({"id", "name \"quoted\"", "1", "2", "desc", "line\nline", "user", "base", "", true});
     return s;
 }
 
@@ -18,10 +19,11 @@ static void round_trip() {
     s.sources[FIRMWARE] = {State::Unavailable, 0, {}, {}};
     s.news.push_back({"Title", "https://example.org", 1234});
     s.firmware_restart_boot = "abc";
+    s.restart_boot = "def";
     const Status back = Status::from_json(s.to_json());
     assert(back.sources == s.sources);
     assert(back.news == s.news);
-    assert(back.firmware_restart_boot == "abc");
+    assert(back.firmware_restart_boot == "abc" && back.restart_boot == "def");
 }
 
 static void bad_files() {
@@ -42,6 +44,36 @@ static void failed_check_keeps_items() {
     assert(s.sources[ARCH].checked_at == 100);
     s.update(ARCH, good(0));
     assert(s.sources[ARCH].error.empty() && s.sources[ARCH].items.empty());
+}
+
+static void notifies_once() {
+    Status none, some, more, restart;
+    some.update(ARCH, good(1));
+    more.update(ARCH, good(5));
+    restart.restart_boot = "a";
+    assert(!newly_pending(none, none) && newly_pending(none, some));
+    assert(!newly_pending(some, more) && !newly_pending(some, none));
+    Status firmware = some;
+    firmware.update(FIRMWARE, good(1));
+    assert(newly_pending(some, firmware));
+    assert(newly_pending(none, restart) && !newly_pending(restart, restart));
+    // Needed again, under another boot.
+    Status later = restart;
+    later.restart_boot = "b";
+    assert(newly_pending(restart, later));
+}
+
+static void bar() {
+    Status s;
+    assert(bar_line(s, false) == R"({"status":null})");
+    s.update(ARCH, good(2));
+    s.update(FLATPAK, good(1));
+    assert(bar_line(s, false) == R"({"status":{"text":"3","icon":"software-update-available-symbolic",)"
+                                 R"("tooltip":"3 updates available\nArch 2 · Flatpak 1","action":"open"}})");
+    s.update(FIRMWARE, good(1));
+    assert(bar_line(s, false).find("software-update-urgent-symbolic") != std::string::npos);
+    assert(bar_line(s, true).find(R"("text":"","icon":"fenriz-restart-symbolic","tooltip":"Restart required)") !=
+           std::string::npos);
 }
 
 static void headlines() {
@@ -85,4 +117,6 @@ int main() {
     bad_files();
     failed_check_keeps_items();
     headlines();
+    notifies_once();
+    bar();
 }

@@ -17,6 +17,7 @@ import threading
 import time
 
 DRIVER = sys.argv[1]
+TMP = None
 
 
 def run(*args, **kw):
@@ -25,15 +26,16 @@ def run(*args, **kw):
 
 
 class World:
-    def __init__(self, conf="", siglevel="Never", server=None):
-        self.dir = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+    def __init__(self, conf="", siglevel="Never", server=None, tmp=None, mount=True):
+        self.dir = pathlib.Path(tempfile.mkdtemp(dir=tmp or TMP))
         self.root, self.repo = self.dir / "root", self.dir / "repo"
         self.db = self.root / "var/lib/pacman"
         for d in (self.db, self.repo, self.root / "usr", self.root / "etc/hooks", self.root / "cache", self.root / "tmp"):
             d.mkdir(parents=True)
         (self.dir / "gnupg").mkdir(mode=0o700)
-        run("mount", "--rbind", "-o", "ro", "/usr", self.root / "usr")
-        run("mount", "-o", "remount,bind,ro", self.root / "usr")
+        if mount:
+            run("mount", "--rbind", "-o", "ro", "/usr", self.root / "usr")
+            run("mount", "-o", "remount,bind,ro", self.root / "usr")
         for name in ("bin", "lib", "lib64"):
             (self.root / name).symlink_to("usr/" + ("bin" if name == "bin" else "lib"))
         self.conf = self.dir / "pacman.conf"
@@ -95,7 +97,7 @@ class Upgrade:
         self.process = p = subprocess.Popen(
             [DRIVER, "serve", world.conf], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         )
-        self.send(type="start", approved=[{"name": n, "new": v} for n, v in approved])
+        self.send(type="upgrade", approved=[{"name": n, "new": v} for n, v in approved])
         for line in p.stdout:
             m = json.loads(line)
             self.messages.append(m)
@@ -103,6 +105,8 @@ class Upgrade:
                 self.send(type="answer", choice=answer)
             if on:
                 on(self, m)
+            if m["type"] == "result" and not p.stdin.closed:
+                p.stdin.close()
             if p.stdout.closed:
                 break
         self.status = p.wait(30)
@@ -299,6 +303,64 @@ def test_offline():
     assert u.result[0] == "failed" and "Could not get the package lists" in u.result[1] and not w.locked()
 
 
+def request(w, **message):
+    process = subprocess.Popen([DRIVER, "serve", w.conf], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    process.stdin.write(json.dumps(message) + "\n")
+    process.stdin.flush()
+    out = []
+    while not out or out[-1]["type"] != "result":  # closing stdin any sooner would stop it
+        out.append(json.loads(process.stdout.readline()))
+    process.communicate()
+    return out
+
+
+def test_one_password_for_several_requests():
+    w = World()
+    w.install(w.package("a", "1-1"))
+    w.publish(w.package("a", "2-1"), w.package("tool", "1-1", provides="tool-api=3"))
+    process = subprocess.Popen([DRIVER, "serve", w.conf], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def ask(**message):
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        for line in process.stdout:
+            m = json.loads(line)
+            if m["type"] == "result":
+                return m["outcome"]
+
+    assert ask(type="open") == "done"
+    assert ask(type="nonsense") == "failed"
+    assert ask(type="upgrade", approved=[{"name": "a", "new": "2-1"}]) == "done" and w.version("a") == "2-1"
+    assert ask(type="install_dependencies", names=["tool-api>=2", "a"]) == "done" and w.version("tool") == "1-1"
+    assert "%REASON%\n1" in (w.db / "local/tool-1-1/desc").read_text()
+    assert ask(type="install_dependencies", names=["nowhere"]) == "failed"
+    process.stdin.close()
+    assert process.wait(5) == 0 and not w.locked()
+
+
+def test_orphans():
+    w = World()
+    w.install(w.package("app", "1-1", depend="used"), w.package("used", "1-1"))
+    w.install("--asdeps", w.package("lone", "1-1", depend="chain"), w.package("chain", "1-1"), w.package("later", "1-1"))
+    run("pacman", "-D", "--asdeps", "--config", w.conf, "used")
+    # Of what was reviewed, only what is an orphan now goes; "later" was not reviewed.
+    done = request(w, type="remove_orphans", names=["lone", "chain", "used", "app", "absent"])
+    assert done[-1]["outcome"] == "done", done
+    assert [w.version(n) for n in ("app", "used", "lone", "chain", "later")] == ["1-1", "1-1", None, None, "1-1"]
+
+
+def test_clean_cache():
+    w = World()
+    cache = w.root / "cache"
+    for v in range(1, 6):
+        (cache / f"a-{v}-1-any.pkg.tar.zst").write_text("x")
+        (cache / f"a-{v}-1-any.pkg.tar.zst.sig").write_text("x")
+    (cache / "keep me").write_text("x")
+    assert request(w, type="clean_cache")[-1]["outcome"] == "done"
+    left = sorted(p.name for p in cache.iterdir())
+    assert left == sorted(["keep me"] + [f"a-{v}-1-any.pkg.tar.zst{s}" for v in (3, 4, 5) for s in ("", ".sig")]), left
+
+
 SLOW = "post_upgrade() { echo started; sleep 1; echo yes > /tmp/finished; }\n"
 
 
@@ -330,7 +392,7 @@ def test_stop_at_question():
         w.install(w.package("a", "1-1"))
         w.publish(w.package("a", "2-1"))
         process = subprocess.Popen([DRIVER, "serve", w.conf], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        process.stdin.write(b'{"type":"start","approved":[]}\n')
+        process.stdin.write(b'{"type":"upgrade","approved":[]}\n')
         process.stdin.flush()
         for line in process.stdout:
             if json.loads(line)["type"] == "question":
@@ -414,7 +476,7 @@ def test_window_end():
     assert "stoppable 1" in out and any(l.startswith("log caf") for l in out), out
     w.conf.write_text("nonsense")
     out = window("1")
-    assert out[-1].startswith("result 1 The update stopped unexpectedly. Nothing was changed"), out
+    assert out[-1] == "result 1 Could not read pacman.conf", out
 
 
 if __name__ == "__main__":

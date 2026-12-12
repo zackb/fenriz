@@ -5,10 +5,13 @@
 #include <cstring>
 #include <memory>
 
+#include "background.hpp"
 #include "check.hpp"
 #include "config.hpp"
+#include "desktop.hpp"
 #include "log.hpp"
 #include "root.hpp"
+#include "spawn.hpp"
 #include "system.hpp"
 #include "theme.hpp"
 #include "window.hpp"
@@ -62,18 +65,27 @@ namespace {
         return status.failed() ? 1 : 0;
     }
 
-    // What the window runs through pkexec. Takes nothing from the environment or the command line.
-    int system_upgrade() {
+    // What the window runs through pkexec.
+    int root() {
         if (geteuid() != 0) {
-            fprintf(stderr, "--system-upgrade needs root, and is for the window to use\n");
+            fprintf(stderr, "--root is for the window to use\n");
             return 2;
         }
-        try {
-            return serve_upgrade(PacmanConfig::load());
-        } catch (const std::exception& e) {
-            fprintf(stderr, "%s\n", e.what());
-            return 1;
-        }
+        return serve_root([] { return PacmanConfig::load(); });
+    }
+
+    // pacdiff goes through the .pacnew files one by one, in the user's own diff program.
+    std::string merge_command() {
+        const auto found = [](const char* name) {
+            g_autofree char* path = g_find_program_in_path(name);
+            return path != nullptr;
+        };
+        const std::string terminal = fenriz::desktop::spawn::resolve_terminal(fenriz::desktop::Config::load());
+        if (terminal.empty() || !found("pacdiff") || !found("sudo"))
+            return {};
+        const bool choose = !g_getenv("DIFFPROG") && !found("vim") && found("nvim"); // pacdiff only tries vim
+        // Set past the terminal, which may hand the command to one that is already running.
+        return terminal + " -e " + (choose ? "env DIFFPROG='nvim -d' " : "") + "pacdiff --sudo";
     }
 
     // One process per session: a second launch only raises the window of the first.
@@ -101,7 +113,11 @@ namespace {
                                                  return stale(
                                                      s, g_get_real_time() / G_USEC_PER_SEC, packages_changed());
                                              },
-                                             run_update});
+                                             run_update,
+                                             [](const std::vector<Item>& items) { return aur_changes(items); },
+                                             merge_command(),
+                                             background_checks,
+                                             set_background_checks});
                              (*window)->present();
                          }),
                          &window);
@@ -116,10 +132,14 @@ namespace {
 int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--check"))
         return check();
-    if (argc == 2 && !strcmp(argv[1], "--system-upgrade"))
-        return system_upgrade();
+    if (argc == 2 && !strcmp(argv[1], "--background"))
+        return run_background();
+    if (argc == 2 && !strcmp(argv[1], "--bar"))
+        return run_bar();
+    if (argc == 2 && !strcmp(argv[1], "--root"))
+        return root();
     if (argc == 1)
         return window(argv[0]);
-    fprintf(stderr, "usage: fenriz-maintenance [--check]\n");
+    fprintf(stderr, "usage: fenriz-maintenance [--check | --bar]\n");
     return 2;
 }

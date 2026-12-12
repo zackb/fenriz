@@ -3,56 +3,69 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "aur_build.hpp"
 #include "desktop.hpp"
 #include "lock.hpp"
+#include "root.hpp"
 
 namespace fenriz::maintenance {
 
+    void Slice::progress(double fraction, const std::string& text) {
+        done_ = std::max(done_, std::clamp(fraction, 0.0, 1.0));
+        all_.progress(base_ + share_ * done_, text);
+    }
+
     namespace {
 
-        // Maps one step's 0..1 onto its slice of the whole run.
-        class Slice : public Observer {
-        public:
-            Slice(Observer& all, size_t index, size_t count) : all_(all), index_(index), count_(count) {}
-            void progress(double fraction, const std::string& text) override {
-                done_ = std::max(done_, std::clamp(fraction, 0.0, 1.0)); // never runs backwards
-                all_.progress((static_cast<double>(index_) + done_) / static_cast<double>(count_), text);
-            }
-            void notice(const std::string& text) override { all_.notice(text); }
-            void follow_up(const std::string& text) override { all_.follow_up(text); }
-            void stoppable(GCancellable* token) override { all_.stoppable(token); }
-            void log(const std::string& line) override { all_.log(line); }
-            int ask(const Question& question) override { return all_.ask(question); }
+        std::vector<std::string> names(const std::vector<Item>& items) {
+            std::vector<std::string> out;
+            for (const Item& item : items)
+                out.push_back(item.name);
+            return out;
+        }
 
-        private:
-            Observer& all_;
-            size_t index_, count_;
-            double done_ = 0;
-        };
+        void apply(const Step& step, RootSession& root, Observer& observer) {
+            g_autoptr(GCancellable) token = g_cancellable_new();
+            if (step.id == ARCH)
+                root.upgrade(step.items, observer, token);
+            else if (step.id == AUR)
+                apply_aur(step.items, PacmanConfig::load(), root, observer);
+            else if (step.id == FLATPAK)
+                apply_flatpak(step.items, observer);
+            else if (step.id == FIRMWARE)
+                apply_firmware(step.items, observer);
+            else if (step.id == ORPHANS) {
+                std::string text = "These packages were installed for others, and nothing needs them any more: ";
+                for (size_t i = 0; i < step.items.size(); i++)
+                    text += (i ? ", " : "") + step.items[i].name;
+                if (observer.ask({text + ".", {"Cancel", "Remove"}, 0}) != 1)
+                    throw Declined{};
+                root.remove_orphans(names(step.items), observer, token);
+            } else if (step.id == DOWNLOADS)
+                root.clean_cache(observer, token);
+            else
+                throw std::runtime_error("Unknown step");
+        }
 
     } // namespace
-
-    bool can_apply(const std::string& id) { return id == ARCH || id == FLATPAK || id == FIRMWARE; }
-
-    void apply(const Step& step, Observer& observer) {
-        if (step.id == ARCH)
-            apply_arch(step.items, observer);
-        else if (step.id == FLATPAK)
-            apply_flatpak(step.items, observer);
-        else if (step.id == FIRMWARE)
-            apply_firmware(step.items, observer);
-        else
-            throw std::runtime_error("Installing these updates is not supported yet");
-    }
 
     std::vector<Result> run_steps(const std::vector<Step>& steps, const Apply& apply, Observer& observer) {
         std::vector<Result> results;
         bool stopped = false;
         for (size_t i = 0; i < steps.size(); i++) {
-            Slice slice(observer, i, steps.size());
+            const double share = 1.0 / static_cast<double>(steps.size());
+            Slice slice(observer, static_cast<double>(i) * share, share);
             Result result{steps[i].id, Result::Done, {}};
             if (stopped) {
                 result.outcome = Result::Cancelled;
+                results.push_back(std::move(result));
+                continue;
+            }
+            if (steps[i].id == AUR && std::ranges::any_of(results, [](const Result& r) {
+                    return r.id == ARCH && r.outcome != Result::Done;
+                })) {
+                result.outcome = Result::Cancelled;
+                result.error = "Waits until the Arch packages are updated";
                 results.push_back(std::move(result));
                 continue;
             }
@@ -82,7 +95,8 @@ namespace fenriz::maintenance {
         observer.progress(0, "Getting ready");
         const Lock lock;
         const Inhibitor inhibitor("Installing updates");
-        return run_steps(steps, apply, observer);
+        RootSession root(RootSession::pkexec());
+        return run_steps(steps, [&root](const Step& step, Observer& o) { apply(step, root, o); }, observer);
     }
 
 } // namespace fenriz::maintenance

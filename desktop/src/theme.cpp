@@ -469,8 +469,10 @@ window.fenriz-maintenance { background-color: @window_bg_color; }
 .fenriz-maintenance .maintenance-count { font-weight: 600; }
 .fenriz-maintenance .maintenance-pending { font-weight: 600; color: @fenriz_accent; }
 .fenriz-maintenance .maintenance-section { border-radius: 14px; background-color: alpha(currentColor, 0.06); }
-.fenriz-maintenance .maintenance-header {
+.fenriz-maintenance .maintenance-header,
+.fenriz-maintenance .maintenance-header:checked {
   padding: 12px 14px;
+  color: inherit;
   border: none;
   border-radius: 14px;
   box-shadow: none;
@@ -538,7 +540,7 @@ window.fenriz-maintenance { background-color: @window_bg_color; }
 }
 .fenriz-maintenance .maintenance-details { color: alpha(currentColor, 0.65); }
 .fenriz-maintenance textview,
-.fenriz-maintenance textview text { font-size: 0.9em; color: inherit; background: transparent; }
+.fenriz-maintenance textview text { font-family: monospace; font-size: 0.9em; color: inherit; background: transparent; }
 )css";
 
     } // namespace

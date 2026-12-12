@@ -35,6 +35,7 @@ namespace fenriz::maintenance {
         std::vector<std::string> no_extract;
         std::vector<std::string> hold_pkgs;
         std::string download_user;
+        int file_siglevel = ALPM_SIG_USE_DEFAULT; // for package files given by path
         bool check_space = false;
         bool use_syslog = false;
         bool no_download_timeout = false;

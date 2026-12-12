@@ -14,8 +14,10 @@ namespace fenriz::maintenance {
         std::string old_version;
         std::string new_version;
         std::string description;
-        std::string notes; // release notes, plain text
-        std::string scope; // flatpak: user or system
+        std::string notes;  // release notes, plain text
+        std::string scope;  // flatpak: user or system
+        std::string base;   // aur: the package it is built from, when that has another name
+        std::string commit; // aur: what was reviewed; never saved
         bool restart = false;
         bool operator==(const Item&) const = default;
     };
@@ -53,6 +55,8 @@ namespace fenriz::maintenance {
         std::vector<News> news;
         std::string firmware_restart_boot; // boot id under which fwupd asked for a restart; stale after one
 
+        std::string restart_boot; // boot id under which a check last found that a restart is needed
+
         // Takes a fresh result. A failure keeps the items already known.
         void update(const std::string& id, Source fresh);
 
@@ -72,6 +76,10 @@ namespace fenriz::maintenance {
 
     // The one line that says whether anything needs attention.
     std::string headline(const Status& status, bool restart_required);
+
+    // How many updates each source has, as in "Arch 5 · AUR 1". Empty when there are none, or only
+    // firmware, for which the headline says it all.
+    std::string summary(const Status& status);
 
     // "just now", "5 minutes ago", "2 days ago".
     std::string ago(int64_t then, int64_t now);

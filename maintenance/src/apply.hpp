@@ -34,20 +34,40 @@ namespace fenriz::maintenance {
         virtual int ask(const Question& question) = 0;
     };
 
+    // Maps a part's own 0..1 onto its share of the whole, and never runs backwards.
+    class Slice : public Observer {
+    public:
+        Slice(Observer& all, double base, double share) : all_(all), base_(base), share_(share) {}
+        void progress(double fraction, const std::string& text) override;
+        void notice(const std::string& text) override { all_.notice(text); }
+        void follow_up(const std::string& text) override { all_.follow_up(text); }
+        void stoppable(GCancellable* token) override { all_.stoppable(token); }
+        void log(const std::string& line) override { all_.log(line); }
+        int ask(const Question& question) override { return all_.ask(question); }
+
+    private:
+        Observer& all_;
+        double base_, share_;
+        double done_ = 0;
+    };
+
     // The user said no, at a question or at the password prompt.
     struct Declined {};
 
     // The user cancelled the run. Nothing after this step starts.
     struct Stopped {};
 
-    // Each installs exactly the listed items. They block, and throw Declined, Stopped, or std::runtime_error with a
+    // Both install exactly the listed items. They block, and throw Declined, Stopped, or std::runtime_error with a
     // message fit to show. What was installed before a failure stays installed.
-    void apply_arch(const std::vector<Item>& items, Observer& observer);
     void apply_flatpak(const std::vector<Item>& items, Observer& observer);
     void apply_firmware(const std::vector<Item>& items, Observer& observer);
 
+    // Steps that are no source of updates.
+    inline constexpr const char* ORPHANS = "orphans"; // items are packages to remove
+    inline constexpr const char* DOWNLOADS = "downloads";
+
     struct Step {
-        std::string id; // source
+        std::string id; // a source, or one of the above
         std::vector<Item> items;
     };
 
@@ -61,15 +81,11 @@ namespace fenriz::maintenance {
 
     using Apply = std::function<void(const Step&, Observer&)>;
 
-    // Whether apply() knows how to install this source.
-    bool can_apply(const std::string& id);
-    void apply(const Step& step, Observer& observer);
-
     // Runs the steps in order, each its own share of the progress. One that fails does not stop the rest; cancelling
-    // does.
+    // does. AUR packages are built against what the Arch step installs, so they wait for that to succeed.
     std::vector<Result> run_steps(const std::vector<Step>& steps, const Apply& apply, Observer& observer);
 
-    // run_steps() with sleep and shutdown held off, and no check running meanwhile.
+    // The real thing: run_steps() with sleep and shutdown held off, and no check running meanwhile.
     std::vector<Result> run_update(const std::vector<Step>& steps, Observer& observer);
 
 } // namespace fenriz::maintenance

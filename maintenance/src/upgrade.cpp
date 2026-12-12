@@ -1,8 +1,11 @@
 #include "upgrade.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <stdexcept>
+
+#include "system.hpp"
 
 namespace fenriz::maintenance {
 
@@ -248,19 +251,97 @@ namespace fenriz::maintenance {
                 alpm_option_add_noextract(h, path.c_str());
         }
 
-        // Holds pacman's lock.
-        class Transaction {
+        // One transaction from start to finish, on a handle of its own.
+        class Installer {
         public:
-            explicit Transaction(const Alpm& alpm) : alpm_(alpm) {
-                if (alpm_trans_init(alpm.get(), 0) < 0)
-                    throw std::runtime_error(explain(alpm, nullptr));
+            Installer(const PacmanConfig& config, Observer& observer)
+                : config_(config), session_{observer}, alpm_(config, config.db_path) {
+                if (!config.unsupported.empty())
+                    throw std::runtime_error("pacman.conf uses " + listed(config.unsupported) +
+                                             ", which is not supported here. Use pacman instead");
+                configure(alpm_, config);
+                alpm_option_set_logcb(get(), on_log, &session_);
+                alpm_option_set_dlcb(get(), on_download, &session_);
+                alpm_option_set_eventcb(get(), on_event, &session_);
+                alpm_option_set_progresscb(get(), on_progress, &session_);
+                alpm_option_set_questioncb(get(), on_question, &session_);
+
+                // libalpm cannot be interrupted while it downloads. Whoever cancels ends the process, and this keeps
+                // the lock from outliving it.
+                token_ = g_cancellable_new();
+                g_signal_connect(
+                    token_, "cancelled", G_CALLBACK(+[](GCancellable*, alpm_handle_t* h) { alpm_unlock(h); }), get());
+                observer.stoppable(token_);
             }
-            ~Transaction() { alpm_trans_release(alpm_.get()); }
-            Transaction(const Transaction&) = delete;
-            Transaction& operator=(const Transaction&) = delete;
+            ~Installer() {
+                session_.observer.stoppable(nullptr); // before the handle goes
+                if (open_)
+                    alpm_trans_release(get());
+                g_object_unref(token_);
+            }
+            Installer(const Installer&) = delete;
+            Installer& operator=(const Installer&) = delete;
+
+            alpm_handle_t* get() const { return alpm_.get(); }
+            const Alpm& alpm() const { return alpm_; }
+
+            [[noreturn]] void fail(alpm_list_t* data = nullptr) const {
+                throw std::runtime_error(explain(alpm_, data));
+            }
+
+            // Takes pacman's lock.
+            void begin(int flags = 0) {
+                if (alpm_trans_init(get(), flags) < 0)
+                    fail();
+                open_ = true;
+            }
+
+            // Works out what follows from what was added. False when that is nothing.
+            bool prepare() {
+                if (!alpm_trans_get_add(get()) && !alpm_trans_get_remove(get()))
+                    return false;
+                alpm_list_t* data = nullptr;
+                if (alpm_trans_prepare(get(), &data) < 0)
+                    fail(data);
+                for (const Item& item : planned_changes(alpm_))
+                    if (item.new_version.empty() &&
+                        std::ranges::find(config_.hold_pkgs, item.name) != config_.hold_pkgs.end())
+                        throw std::runtime_error("This would remove " + item.name +
+                                                 ", which the system needs. Nothing was changed");
+                return true;
+            }
+
+            void ask(const std::string& text) const {
+                if (!text.empty() && session_.observer.ask({text + " Continue?", {"Cancel", "Continue"}, 0}) != 1)
+                    throw Declined{};
+            }
+
+            void commit() {
+                alpm_list_t* data = nullptr;
+                if (alpm_trans_commit(get(), &data) < 0) {
+                    const bool refused = alpm_errno(get()) == ALPM_ERR_TRANS_HOOK_FAILED;
+                    const std::string what = explain(alpm_, data);
+                    if (refused) // by a hook that runs before anything is installed
+                        throw std::runtime_error("A check before installing failed. No packages were changed: " +
+                                                 listed(session_.errors));
+                    throw std::runtime_error(session_.committing ? "Installing failed: " + what +
+                                                                       ". Some packages may already be updated. Try "
+                                                                       "again before you restart"
+                                                                 : what);
+                }
+                if (!session_.errors.empty())
+                    session_.observer.follow_up("The changes are made, but something went wrong along the way. Look "
+                                                "into it before you restart: " +
+                                                listed(session_.errors));
+                session_.observer.progress(1, "Finishing up");
+            }
 
         private:
-            const Alpm& alpm_;
+            const PacmanConfig& config_;
+            Session session_;
+            const Alpm alpm_;
+            GCancellable* token_ = nullptr;
+            bool open_ = false;
         };
 
     } // namespace
@@ -276,81 +357,109 @@ namespace fenriz::maintenance {
         }
         std::string text;
         if (!removed.empty())
-            text = "This update removes " + listed(removed) + ".";
+            text = "This removes " + listed(removed) + ".";
         if (!changed.empty())
             text += (text.empty() ? "" : " ") + std::string("New since you reviewed it: ") + listed(changed) + ".";
         return text;
     }
 
     void upgrade_system(const PacmanConfig& config, const std::vector<Item>& approved, Observer& observer) {
-        if (!config.unsupported.empty())
-            throw std::runtime_error("pacman.conf uses " + listed(config.unsupported) +
-                                     ", which is not supported here. Update with pacman instead");
-
-        Session session{observer};
-        const Alpm alpm(config, config.db_path);
-        configure(alpm, config);
-        alpm_option_set_logcb(alpm.get(), on_log, &session);
-        alpm_option_set_dlcb(alpm.get(), on_download, &session);
-        alpm_option_set_eventcb(alpm.get(), on_event, &session);
-        alpm_option_set_progresscb(alpm.get(), on_progress, &session);
-        alpm_option_set_questioncb(alpm.get(), on_question, &session);
-
-        // libalpm cannot be interrupted while it downloads. Whoever cancels ends the process, and this keeps the lock
-        // from outliving it.
-        g_autoptr(GCancellable) token = g_cancellable_new();
-        g_signal_connect(
-            token, "cancelled", G_CALLBACK(+[](GCancellable*, alpm_handle_t* h) { alpm_unlock(h); }), alpm.get());
-        observer.stoppable(token);
-
+        Installer installer(config, observer);
+        const Alpm& alpm = installer.alpm();
         observer.progress(0, "Getting the package lists");
-        if (alpm_db_update(alpm.get(), alpm.repos(), 0) < 0)
-            throw std::runtime_error(alpm_errno(alpm.get()) == ALPM_ERR_HANDLE_LOCK
-                                         ? explain(alpm, nullptr)
-                                         : "Could not get the package lists: " + alpm.error());
+        if (alpm_db_update(alpm.get(), alpm.repos(), 0) < 0) {
+            if (alpm_errno(alpm.get()) == ALPM_ERR_HANDLE_LOCK)
+                installer.fail();
+            throw std::runtime_error("Could not get the package lists: " + alpm.error());
+        }
         for (auto* db : items<alpm_db_t>(alpm.repos()))
             if (alpm_db_get_valid(db) < 0)
                 throw std::runtime_error(std::string("The package list of ") + alpm_db_get_name(db) +
                                          " is damaged: " + alpm.error());
 
         observer.progress(SYNCED, "Working out what to update");
-        const Transaction transaction(alpm);
+        installer.begin();
         if (alpm_sync_sysupgrade(alpm.get(), 0) < 0)
-            throw std::runtime_error(explain(alpm, nullptr));
-        if (!alpm_trans_get_add(alpm.get()) && !alpm_trans_get_remove(alpm.get()))
+            installer.fail();
+        if (!installer.prepare())
             return; // already up to date
-        alpm_list_t* data = nullptr;
-        if (alpm_trans_prepare(alpm.get(), &data) < 0)
-            throw std::runtime_error(explain(alpm, data));
-
-        const std::vector<Item> planned = planned_changes(alpm);
-        for (const Item& item : planned)
-            if (item.new_version.empty() && std::ranges::find(config.hold_pkgs, item.name) != config.hold_pkgs.end())
-                throw std::runtime_error("This update would remove " + item.name +
-                                         ", which the system needs. Nothing was changed");
-        if (const std::string text = unreviewed(planned, approved); !text.empty())
-            if (observer.ask({text + " Continue?", {"Cancel", "Continue"}, 0}) != 1)
-                throw Declined{};
+        installer.ask(unreviewed(planned_changes(alpm), approved));
 
         // The wording matches pacman's, for whoever reads the log. Arch news is compared with the time of this line.
         alpm_logaction(alpm.get(), "FENRIZ-MAINTENANCE", "starting full system upgrade\n");
-        data = nullptr;
-        if (alpm_trans_commit(alpm.get(), &data) < 0) {
-            const bool refused = alpm_errno(alpm.get()) == ALPM_ERR_TRANS_HOOK_FAILED;
-            const std::string what = explain(alpm, data);
-            if (refused) // by a hook that runs before anything is installed
-                throw std::runtime_error("A check before installing failed. No packages were changed: " +
-                                         listed(session.errors));
-            throw std::runtime_error(session.committing ? "Installing failed: " + what +
-                                                              ". Some packages may already be updated. Try again "
-                                                              "before you restart"
-                                                        : what);
+        installer.commit();
+    }
+
+    void install_dependencies(const PacmanConfig& config,
+                              const std::vector<std::string>& dependencies,
+                              Observer& observer) {
+        Installer installer(config, observer);
+        const Alpm& alpm = installer.alpm();
+        observer.progress(0, "Getting what the build needs");
+        installer.begin(ALPM_TRANS_FLAG_ALLDEPS);
+        for (const std::string& dependency : dependencies) {
+            if (alpm_find_satisfier(alpm_db_get_pkgcache(alpm.local()), dependency.c_str()))
+                continue;
+            alpm_pkg_t* pkg = alpm_find_dbs_satisfier(alpm.get(), alpm.repos(), dependency.c_str());
+            if (!pkg)
+                throw std::runtime_error(dependency + " is not in the Arch repositories");
+            // Two dependencies may want the same package.
+            if (alpm_add_pkg(alpm.get(), pkg) < 0 && alpm_errno(alpm.get()) != ALPM_ERR_TRANS_DUP_TARGET)
+                installer.fail();
         }
-        if (!session.errors.empty())
-            observer.follow_up("The updates are installed, but something went wrong along the way. Look into it before "
-                               "you restart: " +
-                               listed(session.errors));
-        observer.progress(1, "Packages installed");
+        if (!installer.prepare())
+            return;
+        const std::vector<Item> planned = planned_changes(alpm);
+        installer.ask(unreviewed(planned, planned));
+        installer.commit();
+    }
+
+    void install_files(const PacmanConfig& config, const std::vector<std::string>& files, Observer& observer) {
+        Installer installer(config, observer);
+        const Alpm& alpm = installer.alpm();
+        installer.begin();
+        for (const std::string& file : files) {
+            alpm_pkg_t* pkg = nullptr;
+            if (alpm_pkg_load(alpm.get(), file.c_str(), TRUE, config.file_siglevel, &pkg) < 0)
+                throw std::runtime_error(file + ": " + alpm.error());
+            if (alpm_add_pkg(alpm.get(), pkg) < 0) {
+                const std::string what = alpm.error();
+                alpm_pkg_free(pkg);
+                throw std::runtime_error(file + ": " + what);
+            }
+        }
+        if (!installer.prepare())
+            return;
+        const std::vector<Item> planned = planned_changes(alpm);
+        installer.ask(unreviewed(planned, planned));
+        installer.commit();
+    }
+
+    void remove_orphans(const PacmanConfig& config, const std::vector<std::string>& names, Observer& observer) {
+        Installer installer(config, observer);
+        const Alpm& alpm = installer.alpm();
+        installer.begin();
+        for (const std::string& name : find_orphans(alpm))
+            if (std::ranges::find(names, name) != names.end() &&
+                alpm_remove_pkg(alpm.get(), alpm_db_get_pkg(alpm.local(), name.c_str())) < 0)
+                installer.fail();
+        if (installer.prepare())
+            installer.commit();
+    }
+
+    void clean_cache(const PacmanConfig& config, Observer& observer) {
+        observer.progress(0, "Deleting old downloads");
+        const OldPackages old = find_old_packages(config);
+        size_t failed = 0;
+        for (const std::string& path : old.files) {
+            std::error_code err;
+            observer.log("deleting " + path);
+            std::filesystem::remove(path, err);
+            failed += static_cast<bool>(err);
+            std::filesystem::remove(path + ".sig", err); // most have none
+        }
+        if (failed)
+            throw std::runtime_error("Could not delete " + std::to_string(failed) + " files");
     }
 
 } // namespace fenriz::maintenance

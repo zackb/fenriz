@@ -1,0 +1,8 @@
+[Unit]
+Description=Check again after packages change
+
+[Path]
+PathChanged=/var/lib/pacman/local
+
+[Install]
+WantedBy=paths.target

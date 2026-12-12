@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for updates and maintenance every four hours
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=4h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

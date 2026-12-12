@@ -49,15 +49,10 @@ namespace fenriz::maintenance {
             return it == bits.end() ? 0 : it->second;
         }
 
-        // Looks, `pacman -Sc`, and package files given by hand.
+        // Looks, `pacman -Sc`, and package files given by URL.
         bool is_irrelevant(const std::string& key) {
-            static const std::set<std::string> keys = {"Color",
-                                                       "ILoveCandy",
-                                                       "NoProgressBar",
-                                                       "VerbosePkgLists",
-                                                       "CleanMethod",
-                                                       "LocalFileSigLevel",
-                                                       "RemoteFileSigLevel"};
+            static const std::set<std::string> keys = {
+                "Color", "ILoveCandy", "NoProgressBar", "VerbosePkgLists", "CleanMethod", "RemoteFileSigLevel"};
             return keys.contains(key);
         }
 
@@ -66,6 +61,7 @@ namespace fenriz::maintenance {
     PacmanConfig PacmanConfig::parse(const std::string& text) {
         PacmanConfig config;
         Repo* repo = nullptr;
+        bool file_siglevel = false;
         bool repo_siglevel = false, repo_usage = false; // the section set its own, so the default no longer applies
         std::istringstream lines(text);
         for (std::string line; std::getline(lines, line);) {
@@ -116,7 +112,11 @@ namespace fenriz::maintenance {
                 config.parallel_downloads = std::max(1, std::atoi(value.c_str()));
             else if (key == "SigLevel")
                 fold_siglevel(config.siglevel, value);
-            else if (key == "HookDir")
+            else if (key == "LocalFileSigLevel") {
+                if (!std::exchange(file_siglevel, true))
+                    config.file_siglevel = 0;
+                fold_siglevel(config.file_siglevel, value);
+            } else if (key == "HookDir")
                 config.hook_dirs.push_back(value);
             else if (key == "NoUpgrade")
                 config.no_upgrade.push_back(value);

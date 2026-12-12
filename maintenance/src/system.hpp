@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "pacman.hpp"
 #include "status.hpp"
 
 namespace fenriz::maintenance {
@@ -24,6 +25,16 @@ namespace fenriz::maintenance {
     };
     // Reads the package database and cache; call it off the main thread. Throws std::runtime_error.
     Cleanup find_cleanup();
+
+    // Dependencies that nothing needs any more, with those that only such packages need.
+    std::vector<std::string> find_orphans(const Alpm& alpm);
+
+    // Cached package files beyond the newest few of each package.
+    struct OldPackages {
+        std::vector<std::string> files; // paths, without their signatures
+        int64_t size = 0;               // bytes, with them
+    };
+    OldPackages find_old_packages(const PacmanConfig& config);
 
     // Of `files` (names, not paths), the ones beyond the newest `keep` versions of each package.
     std::vector<std::string> superseded(const std::vector<std::string>& files, size_t keep);

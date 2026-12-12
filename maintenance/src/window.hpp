@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "apply.hpp"
+#include "aur_build.hpp"
+#include "desktop.hpp"
 #include "status.hpp"
 #include "system.hpp"
 
@@ -20,7 +22,11 @@ namespace fenriz::maintenance {
         std::function<Cleanup()> cleanup;
         std::function<bool(const Status&)> restart_required;
         std::function<bool(const Status&)> stale;
-        std::function<std::vector<Result>(const std::vector<Step>&, Observer&)> update; // worker thread
+        std::function<std::vector<Result>(const std::vector<Step>&, Observer&)> update;      // worker thread
+        std::function<std::map<std::string, Changes>(const std::vector<Item>&)> aur_changes; // worker thread
+        std::string merge_command; // opens the config files to merge in a terminal. Empty when that is not possible
+        std::function<Background()> background;
+        std::function<void(bool)> set_background;
     };
 
     class Window {
@@ -62,9 +68,22 @@ namespace fenriz::maintenance {
         void update_firmware();
         void update_system();
         void update_checked();
-        void fill_review();
+        GtkWidget* build_changes();
+        void fill_review(bool keep_ticks);
+        GtkWidget* changes_row(const Item& item);
         void update_selection();
         void show_main();
+        void go_back();
+        // What updating `item` changes in its build scripts.
+        void show_changes(const Item& item);
+        void load_changes();
+        // Null until they are loaded.
+        const Changes* changes_of(const Item& item) const;
+        void merge_config_files();
+        void toggle_background();
+        // What ticking a source on the review page would install.
+        std::vector<Item> installable(const std::string& id);
+        void run(const std::vector<Step>& steps, const char* title);
         void show_page(const char* name);
         void ask(const Question& question, std::function<void(int)> answer);
         void answer(int choice);
@@ -80,6 +99,7 @@ namespace fenriz::maintenance {
         Backend backend_;
         Status status_;
         Cleanup cleanup_;
+        Background background_ = Background::NotInstalled;
         bool busy_ = false;     // a worker is running
         bool checking_ = false; // and it is asking the network
         bool updating_ = false; // or installing
@@ -100,6 +120,12 @@ namespace fenriz::maintenance {
         GtkWidget* selection_ = nullptr;
         GtkWidget* apply_ = nullptr;
         std::map<std::string, GtkWidget*> checks_; // source id -> check button, while the review is showing
+
+        std::map<std::string, Changes> changes_; // package base and new version -> changes
+        bool loading_changes_ = false;
+        GtkWidget* changes_title_ = nullptr;
+        GtkWidget* changes_summary_ = nullptr;
+        GtkWidget* changes_text_ = nullptr;
 
         GtkWidget* run_headline_ = nullptr;
         GtkWidget* run_text_ = nullptr;

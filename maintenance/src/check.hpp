@@ -29,4 +29,10 @@ namespace fenriz::maintenance {
     // Runs every check and folds the results into the saved status. One at a time across processes.
     Status check_all();
 
+    struct Refresh {
+        Status before, after;
+    };
+    // The same, unless another process has just done it.
+    Refresh refresh_if_stale();
+
 } // namespace fenriz::maintenance

@@ -78,6 +78,7 @@ namespace fenriz::maintenance {
         JsonObject* root = json_object_new();
         json_object_set_int_member(root, "version", 1);
         put(root, "firmware_restart_boot", firmware_restart_boot);
+        put(root, "restart_boot", restart_boot);
 
         JsonObject* all = json_object_new();
         for (const auto& [id, source] : sources) {
@@ -95,6 +96,7 @@ namespace fenriz::maintenance {
                 put(i, "description", item.description);
                 put(i, "notes", item.notes);
                 put(i, "scope", item.scope);
+                put(i, "base", item.base);
                 if (item.restart)
                     json_object_set_boolean_member(i, "restart", TRUE);
                 json_array_add_object_element(items, i);
@@ -131,6 +133,7 @@ namespace fenriz::maintenance {
         if (JSON_NODE_HOLDS_OBJECT(node)) {
             JsonObject* root = json_node_get_object(node);
             status.firmware_restart_boot = str(root, "firmware_restart_boot");
+            status.restart_boot = str(root, "restart_boot");
 
             JsonNode* all = json_object_get_member(root, "sources");
             JsonObject* sources = all && JSON_NODE_HOLDS_OBJECT(all) ? json_node_get_object(all) : nullptr;
@@ -156,6 +159,8 @@ namespace fenriz::maintenance {
                                             str(i, "description"),
                                             str(i, "notes"),
                                             str(i, "scope"),
+                                            str(i, "base"),
+                                            {},
                                             json_object_get_boolean_member_with_default(i, "restart", FALSE) != FALSE});
                 status.sources[id] = std::move(source);
             }
@@ -210,6 +215,18 @@ namespace fenriz::maintenance {
         if (!status.checked_at())
             return "Not checked yet";
         return "Everything is up to date";
+    }
+
+    std::string summary(const Status& status) {
+        constexpr std::pair<const char*, const char*> NAMES[] = {
+            {ARCH, "Arch"}, {AUR, "AUR"}, {FLATPAK, "Flatpak"}, {FIRMWARE, "Firmware"}};
+        std::string out;
+        if (!status.updates())
+            return out;
+        for (const auto& [id, name] : NAMES)
+            if (const auto it = status.sources.find(id); it != status.sources.end() && !it->second.items.empty())
+                out += (out.empty() ? "" : " · ") + std::string(name) + " " + std::to_string(it->second.items.size());
+        return out;
     }
 
     std::string ago(int64_t then, int64_t now) {

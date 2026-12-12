@@ -68,5 +68,17 @@ int main() {
                                            {"d", Result::Cancelled, ""}}));
 
     assert(run_steps({}, {}, r).empty());
-    assert(can_apply(ARCH) && can_apply(FLATPAK) && can_apply(FIRMWARE) && !can_apply(AUR));
+
+    // The AUR waits for Arch, when both are wanted.
+    for (const bool works : {true, false}) {
+        const auto waited = run_steps(
+            {{ARCH, {}}, {AUR, {}}, {FLATPAK, {}}},
+            [works](const Step& step, Observer&) {
+                if (step.id == ARCH && !works)
+                    throw std::runtime_error("broke");
+            },
+            r);
+        assert(waited[1].outcome == (works ? Result::Done : Result::Cancelled) && waited[1].error.empty() == works);
+        assert(waited[2].outcome == Result::Done);
+    }
 }

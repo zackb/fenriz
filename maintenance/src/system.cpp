@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <set>
 
 #include "pacman.hpp"
 
@@ -69,27 +70,32 @@ namespace fenriz::maintenance {
         return out;
     }
 
-    Cleanup find_cleanup() {
-        constexpr size_t KEEP = 3; // what paccache keeps, enough to downgrade from a bad update
-
-        Cleanup cleanup;
-        const PacmanConfig config = PacmanConfig::load();
-        const Alpm alpm(config, config.db_path);
+    std::vector<std::string> find_orphans(const Alpm& alpm) {
+        std::map<std::string, std::vector<std::string>> users; // of each dependency
         for (alpm_list_t* i = alpm_db_get_pkgcache(alpm.local()); i; i = i->next) {
             auto* pkg = static_cast<alpm_pkg_t*>(i->data);
-            for (alpm_list_t* b = alpm_pkg_get_backup(pkg); b; b = b->next) {
-                const std::string file = config.root + static_cast<alpm_backup_t*>(b->data)->name + ".pacnew";
-                if (g_file_test(file.c_str(), G_FILE_TEST_EXISTS))
-                    cleanup.config_files.push_back(file);
-            }
             if (alpm_pkg_get_reason(pkg) != ALPM_PKG_REASON_DEPEND)
                 continue;
-            alpm_list_t* users = alpm_list_join(alpm_pkg_compute_requiredby(pkg), alpm_pkg_compute_optionalfor(pkg));
-            if (!users)
-                cleanup.orphans.push_back(alpm_pkg_get_name(pkg));
-            FREELIST(users);
+            std::vector<std::string>& names = users[alpm_pkg_get_name(pkg)];
+            alpm_list_t* list = alpm_list_join(alpm_pkg_compute_requiredby(pkg), alpm_pkg_compute_optionalfor(pkg));
+            for (alpm_list_t* u = list; u; u = u->next)
+                names.emplace_back(static_cast<const char*>(u->data));
+            FREELIST(list);
         }
 
+        std::set<std::string> orphans;
+        for (bool grew = true; grew;) {
+            grew = false;
+            for (const auto& [name, names] : users)
+                if (std::ranges::all_of(names, [&orphans](const std::string& n) { return orphans.contains(n); }))
+                    grew |= orphans.insert(name).second;
+        }
+        return {orphans.begin(), orphans.end()};
+    }
+
+    OldPackages find_old_packages(const PacmanConfig& config) {
+        constexpr size_t KEEP = 3; // what paccache keeps, enough to downgrade from a bad update
+        OldPackages old;
         for (const std::string& dir : config.cache_dirs) {
             std::vector<std::string> files;
             std::error_code err;
@@ -100,11 +106,31 @@ namespace fenriz::maintenance {
                 for (const fs::path& p : {path, fs::path(path.string() + ".sig")}) {
                     const auto size = fs::file_size(p, err);
                     if (!err)
-                        cleanup.old_packages_size += static_cast<int64_t>(size);
+                        old.size += static_cast<int64_t>(size);
                 }
-                cleanup.old_packages.push_back(path);
+                old.files.push_back(path);
             }
         }
+        return old;
+    }
+
+    Cleanup find_cleanup() {
+        Cleanup cleanup;
+        const PacmanConfig config = PacmanConfig::load();
+        const Alpm alpm(config, config.db_path);
+        for (alpm_list_t* i = alpm_db_get_pkgcache(alpm.local()); i; i = i->next)
+            for (alpm_list_t* b = alpm_pkg_get_backup(static_cast<alpm_pkg_t*>(i->data)); b; b = b->next) {
+                const std::string file = config.root + static_cast<alpm_backup_t*>(b->data)->name + ".pacnew";
+                if (g_file_test(file.c_str(), G_FILE_TEST_EXISTS))
+                    cleanup.config_files.push_back(file);
+            }
+        cleanup.orphans = find_orphans(alpm);
+        std::erase_if(cleanup.orphans, [&config](const std::string& name) {
+            return std::ranges::find(config.hold_pkgs, name) != config.hold_pkgs.end();
+        });
+        OldPackages old = find_old_packages(config);
+        cleanup.old_packages = std::move(old.files);
+        cleanup.old_packages_size = old.size;
         return cleanup;
     }
 

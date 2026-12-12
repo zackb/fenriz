@@ -1,0 +1,12 @@
+[Unit]
+Description=Check for updates and maintenance
+
+[Service]
+Type=oneshot
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/fenriz-maintenance --background
+Nice=10
+IOSchedulingClass=idle
+# no usable network
+RestartForceExitStatus=75
+SuccessExitStatus=75
+RestartSec=15min

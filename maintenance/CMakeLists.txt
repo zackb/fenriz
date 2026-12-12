@@ -34,7 +34,11 @@ add_library(maintenance STATIC
     src/desktop.cpp
     src/apply.cpp
     src/upgrade.cpp
+    src/process.cpp
+    src/srcinfo.cpp
+    src/aur_build.cpp
     src/root.cpp
+    src/background.cpp
 )
 target_include_directories(maintenance PUBLIC src)
 target_link_libraries(maintenance PUBLIC PkgConfig::GIO_UNIX PkgConfig::JSON_GLIB PkgConfig::SOUP PkgConfig::ALPM
@@ -48,6 +52,7 @@ set(WINDOW_SRC
     ${DESKTOP_SRC}/config.cpp
     ${DESKTOP_SRC}/theme.cpp
     ${DESKTOP_SRC}/log.cpp
+    ${DESKTOP_SRC}/spawn.cpp
 )
 
 add_executable(fenriz-maintenance src/main.cpp ${WINDOW_SRC})
@@ -66,6 +71,15 @@ configure_file(data/dev.fenriz.maintenance.policy.in dev.fenriz.maintenance.poli
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dev.fenriz.maintenance.policy
         DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
 
+configure_file(data/fenriz-maintenance.service.in fenriz-maintenance.service @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/fenriz-maintenance.service data/fenriz-maintenance.timer
+              data/fenriz-maintenance.path
+        DESTINATION lib/systemd/user)
+# lets a notification open the window
+configure_file(data/dev.fenriz.Maintenance.service.in dev.fenriz.Maintenance.service @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dev.fenriz.Maintenance.service
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+
 enable_testing()
 foreach(name status parsers apply)
     add_executable(maintenance_${name}_test src/test_${name}.cpp)
@@ -77,5 +91,8 @@ endforeach()
 # Real transactions, in a throwaway root inside a user namespace.
 add_executable(maintenance_upgrade_driver tools/upgrade_driver.cpp)
 target_link_libraries(maintenance_upgrade_driver PRIVATE maintenance)
-add_test(NAME upgrade COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/src/test_upgrade.py $<TARGET_FILE:maintenance_upgrade_driver>)
-set_tests_properties(upgrade PROPERTIES SKIP_RETURN_CODE 77)
+foreach(name upgrade aur)
+    add_test(NAME ${name}
+             COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/src/test_${name}.py $<TARGET_FILE:maintenance_upgrade_driver>)
+    set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
