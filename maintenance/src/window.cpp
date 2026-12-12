@@ -1,0 +1,802 @@
+#include "window.hpp"
+
+#include <algorithm>
+#include <future>
+#include <memory>
+#include <thread>
+#include <utility>
+
+#include "desktop.hpp"
+
+namespace fenriz::maintenance {
+
+    namespace {
+
+        struct Label {
+            const char* id;
+            const char* name;
+        };
+        constexpr Label PACKAGE_SOURCES[] = {{ARCH, "Arch repositories"}, {AUR, "AUR"}, {FLATPAK, "Flatpak"}};
+        // Every source, in the order updates are installed.
+        constexpr Label SOURCES[] = {
+            {ARCH, "Arch repositories"}, {AUR, "AUR"}, {FLATPAK, "Flatpak"}, {FIRMWARE, "Firmware"}};
+
+        void on_main(std::function<void()> fn) {
+            g_idle_add_once(
+                [](gpointer data) {
+                    auto* f = static_cast<std::function<void()>*>(data);
+                    (*f)();
+                    delete f;
+                },
+                new std::function<void()>(std::move(fn)));
+        }
+
+        GtkWidget* label(const std::string& text, const char* css_class = nullptr) {
+            GtkWidget* w = gtk_label_new(text.c_str());
+            gtk_label_set_xalign(GTK_LABEL(w), 0);
+            if (css_class)
+                gtk_widget_add_css_class(w, css_class);
+            return w;
+        }
+
+        GtkWidget* wrapped(const std::string& text, const char* css_class) {
+            GtkWidget* w = label(text, css_class);
+            gtk_label_set_wrap(GTK_LABEL(w), TRUE);
+            gtk_label_set_wrap_mode(GTK_LABEL(w), PANGO_WRAP_WORD_CHAR);
+            return w;
+        }
+
+        // One line, cut short; the rest is in the tooltip.
+        GtkWidget* ellipsized(const std::string& text, const char* css_class) {
+            GtkWidget* w = label(text, css_class);
+            gtk_label_set_ellipsize(GTK_LABEL(w), PANGO_ELLIPSIZE_END);
+            gtk_widget_set_tooltip_text(w, text.c_str());
+            return w;
+        }
+
+        void clear(GtkWidget* box) {
+            while (GtkWidget* child = gtk_widget_get_first_child(box))
+                gtk_box_remove(GTK_BOX(box), child);
+        }
+
+        std::string count(size_t n, const char* one, const char* many) {
+            return std::to_string(n) + " " + (n == 1 ? one : many);
+        }
+
+        std::string joined(const std::vector<std::string>& parts, const char* separator) {
+            std::string out;
+            for (const std::string& p : parts)
+                out += (out.empty() ? "" : separator) + p;
+            return out;
+        }
+
+        // Title and detail on the left, a value on the right.
+        GtkWidget* row(GtkWidget* title, GtkWidget* detail, GtkWidget* value) {
+            GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+            gtk_widget_add_css_class(box, "maintenance-row");
+            GtkWidget* text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+            gtk_widget_set_hexpand(text, TRUE);
+            gtk_widget_set_valign(text, GTK_ALIGN_CENTER);
+            gtk_box_append(GTK_BOX(text), title);
+            if (detail)
+                gtk_box_append(GTK_BOX(text), detail);
+            gtk_box_append(GTK_BOX(box), text);
+            if (value) {
+                gtk_widget_set_valign(value, GTK_ALIGN_CENTER);
+                gtk_box_append(GTK_BOX(box), value);
+            }
+            return box;
+        }
+
+        // Centres `child` and stops it growing past a readable width, for windows a tiling compositor made wide.
+        GtkWidget* clamped(GtkWidget* child) {
+            GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+            gtk_widget_set_layout_manager(
+                box,
+                gtk_custom_layout_new(
+                    nullptr,
+                    [](GtkWidget* w, GtkOrientation o, int size, int* min, int* nat, int* min_base, int* nat_base) {
+                        gtk_widget_measure(gtk_widget_get_first_child(w), o, size, min, nat, min_base, nat_base);
+                    },
+                    [](GtkWidget* w, int width, int height, int baseline) {
+                        constexpr int MAX_WIDTH = 680;
+                        const int used = std::min(width, MAX_WIDTH);
+                        const GtkAllocation area = {(width - used) / 2, 0, used, height};
+                        gtk_widget_size_allocate(gtk_widget_get_first_child(w), &area, baseline);
+                    }));
+            gtk_box_append(GTK_BOX(box), child);
+            return box;
+        }
+
+        // Unsaved work is at stake, so it takes a second click within a few seconds.
+        GtkWidget* restart_button() {
+            GtkWidget* button = gtk_button_new_with_label("Restart");
+            gtk_widget_add_css_class(button, "maintenance-button");
+            g_signal_connect(button,
+                             "clicked",
+                             G_CALLBACK(+[](GtkButton* b, gpointer) {
+                                 if (gtk_widget_has_css_class(GTK_WIDGET(b), "confirm")) {
+                                     std::thread(restart_computer).detach(); // may wait for a password
+                                     return;
+                                 }
+                                 gtk_button_set_label(b, "Click again to restart");
+                                 gtk_widget_add_css_class(GTK_WIDGET(b), "confirm");
+                                 g_timeout_add_seconds_full(
+                                     G_PRIORITY_DEFAULT,
+                                     4,
+                                     [](gpointer data) {
+                                         gtk_button_set_label(GTK_BUTTON(data), "Restart");
+                                         gtk_widget_remove_css_class(GTK_WIDGET(data), "confirm");
+                                         return G_SOURCE_REMOVE;
+                                     },
+                                     g_object_ref(b),
+                                     g_object_unref);
+                             }),
+                             nullptr);
+            return button;
+        }
+
+        GtkWidget* item_row(const Item& item) {
+            std::string detail = item.description;
+            if (!item.scope.empty())
+                detail = (item.scope == "user" ? "Only for you" : "All users") + (detail.empty() ? "" : " · " + detail);
+            GtkWidget* description = detail.empty() ? nullptr : ellipsized(detail, "maintenance-dim");
+
+            GtkWidget* version;
+            if (item.new_version.empty())
+                version = label("Will be removed", "maintenance-alert");
+            else if (item.old_version.empty())
+                version = label("New", "maintenance-dim");
+            else if (item.old_version == item.new_version)
+                version = label("New build", "maintenance-dim");
+            else {
+                version = label(item.old_version + " → " + item.new_version, "maintenance-version");
+                gtk_label_set_ellipsize(GTK_LABEL(version), PANGO_ELLIPSIZE_MIDDLE);
+                gtk_label_set_max_width_chars(GTK_LABEL(version), 32);
+                gtk_widget_set_tooltip_text(version, (item.old_version + " → " + item.new_version).c_str());
+            }
+            return row(ellipsized(item.name, "maintenance-name"), description, version);
+        }
+
+    } // namespace
+
+    // Carries what the worker reports over to the main thread. Callbacks hold the window and not the observer, which
+    // may be gone by the time they run. The window lasts as long as the process does.
+    class Window::RunObserver : public Observer {
+    public:
+        explicit RunObserver(Window& window) : w_(window) {}
+
+        void progress(double fraction, const std::string& text) override {
+            on_main([&w = w_, fraction, text] {
+                gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(w.run_bar_), fraction);
+                gtk_label_set_text(GTK_LABEL(w.run_text_), text.c_str());
+            });
+        }
+        void notice(const std::string& text) override {
+            on_main([&w = w_, text] {
+                gtk_label_set_text(GTK_LABEL(w.run_notice_), text.c_str());
+                gtk_widget_set_visible(w.run_notice_, !text.empty());
+            });
+        }
+        void follow_up(const std::string& text) override {
+            on_main([&w = w_, text] { w.follow_ups_.push_back(text); });
+        }
+        void stoppable(GCancellable* token) override {
+            if (token)
+                g_object_ref(token); // the window's, from here on
+            on_main([&w = w_, token] { w.stoppable(token); });
+        }
+        void log(const std::string& line) override {
+            g_message("update: %s", line.c_str());
+            on_main([&w = w_, line] { w.append_log(line); });
+        }
+        int ask(const Question& question) override {
+            auto answer = std::make_shared<std::promise<int>>();
+            on_main(
+                [&w = w_, question, answer] { w.ask(question, [answer](int choice) { answer->set_value(choice); }); });
+            return answer->get_future().get();
+        }
+
+    private:
+        Window& w_;
+    };
+
+    Window::Window(GtkApplication* app, Backend backend) : app_(app), backend_(std::move(backend)) {
+        window_ = gtk_application_window_new(app);
+        gtk_window_set_title(GTK_WINDOW(window_), "Maintenance");
+        gtk_window_set_default_size(GTK_WINDOW(window_), 520, 600);
+        gtk_widget_add_css_class(window_, "fenriz-maintenance");
+        g_signal_connect(window_, "close-request", G_CALLBACK(on_close), this);
+
+        GtkEventController* keys = gtk_event_controller_key_new();
+        g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key), this);
+        gtk_widget_add_controller(window_, keys);
+
+        GtkWidget* bar = gtk_header_bar_new();
+        back_ = gtk_button_new_from_icon_name("go-previous-symbolic");
+        gtk_widget_set_tooltip_text(back_, "Back");
+        g_signal_connect_swapped(back_, "clicked", G_CALLBACK(+[](Window* w) { w->show_main(); }), this);
+        gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), back_);
+        reload_ = gtk_button_new_from_icon_name("view-refresh-symbolic");
+        gtk_widget_set_tooltip_text(reload_, "Check again");
+        g_signal_connect_swapped(reload_, "clicked", G_CALLBACK(+[](Window* w) { w->refresh(true); }), this);
+        gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), reload_);
+        gtk_window_set_titlebar(GTK_WINDOW(window_), bar);
+
+        stack_ = gtk_stack_new();
+        gtk_stack_add_named(GTK_STACK(stack_), clamped(build_main()), "main");
+        gtk_stack_add_named(GTK_STACK(stack_), clamped(build_review()), "review");
+        gtk_stack_add_named(GTK_STACK(stack_), clamped(build_run()), "run");
+        gtk_window_set_child(GTK_WINDOW(window_), stack_);
+        show_main();
+
+        status_ = backend_.load();
+        update();
+
+        minute_id_ = g_timeout_add_seconds(60, on_minute, this);
+        // The background check writes the same file.
+        GFile* file = g_file_new_for_path(Status::path().c_str());
+        monitor_ = g_file_monitor_file(file, G_FILE_MONITOR_NONE, nullptr, nullptr);
+        g_object_unref(file);
+        if (monitor_)
+            g_signal_connect_swapped(monitor_,
+                                     "changed",
+                                     G_CALLBACK(+[](Window* w) {
+                                         if (w->busy_)
+                                             return;
+                                         w->status_ = w->backend_.load();
+                                         w->update();
+                                     }),
+                                     this);
+    }
+
+    Window::~Window() {
+        g_source_remove(minute_id_);
+        if (monitor_) {
+            g_signal_handlers_disconnect_by_data(monitor_, this);
+            g_object_unref(monitor_);
+        }
+    }
+
+    void Window::present() {
+        closing_ = false;
+        gtk_window_present(GTK_WINDOW(window_));
+        gtk_window_set_focus_visible(GTK_WINDOW(window_), FALSE); // until a key is used
+        refresh(backend_.stale(status_));
+    }
+
+    // The window only hides while a worker runs, and the process ends when it is done.
+    gboolean Window::on_close(GtkWindow*, gpointer data) {
+        auto* self = static_cast<Window*>(data);
+        gtk_widget_set_visible(self->window_, FALSE);
+        if (self->answer_)
+            self->answer(self->safe_answer_);
+        if (self->busy_)
+            self->closing_ = true;
+        else
+            g_application_quit(G_APPLICATION(self->app_));
+        return TRUE;
+    }
+
+    gboolean Window::on_key(GtkEventControllerKey*, guint key, guint, GdkModifierType, gpointer data) {
+        auto* self = static_cast<Window*>(data);
+        if (key != GDK_KEY_Escape || !gtk_widget_get_visible(self->back_))
+            return FALSE;
+        self->show_main();
+        return TRUE;
+    }
+
+    gboolean Window::on_minute(gpointer data) {
+        static_cast<Window*>(data)->update_checked();
+        return G_SOURCE_CONTINUE;
+    }
+
+    // Local facts first, they are quick. One worker at a time.
+    void Window::refresh(bool network) {
+        if (busy_)
+            return;
+        busy_ = true;
+        checking_ = network;
+        update();
+        std::thread([this, network, backend = backend_] {
+            try {
+                on_main([this, cleanup = backend.cleanup()] {
+                    cleanup_ = cleanup;
+                    update_system();
+                });
+            } catch (const std::exception& e) {
+                g_warning("cleanup: %s", e.what());
+            }
+            if (network)
+                on_main([this, status = backend.check()] { status_ = status; });
+            on_main([this] { finished(); });
+        }).detach();
+    }
+
+    void Window::finished() {
+        busy_ = checking_ = false;
+        if (closing_) {
+            g_application_quit(G_APPLICATION(app_));
+            return;
+        }
+        update();
+    }
+
+    Window::Section Window::section(const char* icon, const char* title) {
+        Section s;
+        s.box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(s.box, "maintenance-section");
+
+        GtkWidget* content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+        gtk_box_append(GTK_BOX(content), gtk_image_new_from_icon_name(icon));
+        GtkWidget* name = label(title, "maintenance-title");
+        gtk_widget_set_hexpand(name, TRUE);
+        gtk_box_append(GTK_BOX(content), name);
+        s.status = label("");
+        gtk_box_append(GTK_BOX(content), s.status);
+        s.arrow = gtk_image_new_from_icon_name("pan-down-symbolic");
+        gtk_box_append(GTK_BOX(content), s.arrow);
+
+        s.header = gtk_toggle_button_new();
+        gtk_widget_add_css_class(s.header, "maintenance-header");
+        gtk_button_set_child(GTK_BUTTON(s.header), content);
+        gtk_accessible_update_relation(
+            GTK_ACCESSIBLE(s.header), GTK_ACCESSIBLE_RELATION_LABELLED_BY, name, s.status, nullptr, -1);
+        gtk_box_append(GTK_BOX(s.box), s.header);
+
+        s.rows = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(s.rows, "maintenance-rows");
+        g_object_bind_property(s.header, "active", s.rows, "visible", G_BINDING_SYNC_CREATE);
+        gtk_box_append(GTK_BOX(s.box), s.rows);
+        return s;
+    }
+
+    // Call after filling the rows: a section with none cannot be opened.
+    void Window::set_section(const Section& s, const std::string& status, const char* css_class) {
+        const bool rows = gtk_widget_get_first_child(s.rows);
+        if (!rows)
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(s.header), FALSE);
+        gtk_widget_set_can_target(s.header, rows);
+        gtk_widget_set_focusable(s.header, rows);
+        gtk_widget_set_opacity(s.arrow, rows ? 1 : 0);
+        gtk_label_set_text(GTK_LABEL(s.status), status.c_str());
+        const char* classes[] = {css_class, nullptr};
+        gtk_widget_set_css_classes(s.status, classes);
+    }
+
+    GtkWidget* Window::build_main() {
+        GtkWidget* page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(page, "maintenance-page");
+
+        headline_ = wrapped("", "maintenance-headline");
+        gtk_box_append(GTK_BOX(page), headline_);
+        GtkWidget* checked = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_add_css_class(checked, "maintenance-checked");
+        spinner_ = gtk_spinner_new();
+        gtk_box_append(GTK_BOX(checked), spinner_);
+        checked_ = label("", "maintenance-dim");
+        gtk_box_append(GTK_BOX(checked), checked_);
+        gtk_box_append(GTK_BOX(page), checked);
+
+        packages_ = section("package-x-generic-symbolic", "Packages");
+        firmware_ = section("fenriz-chip-symbolic", "Firmware");
+        system_ = section("fenriz-restart-symbolic", "System");
+        GtkWidget* sections = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        for (const Section* s : {&packages_, &firmware_, &system_})
+            gtk_box_append(GTK_BOX(sections), s->box);
+        GtkWidget* scroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), sections);
+        gtk_widget_set_vexpand(scroll, TRUE);
+        gtk_box_append(GTK_BOX(page), scroll);
+
+        review_button_ = gtk_button_new_with_label("Review and update");
+        gtk_widget_add_css_class(review_button_, "maintenance-primary");
+        g_signal_connect_swapped(review_button_, "clicked", G_CALLBACK(+[](Window* w) { w->show_review(); }), this);
+        gtk_box_append(GTK_BOX(page), review_button_);
+        return page;
+    }
+
+    void Window::update() {
+        const bool first = checking_ && !status_.checked_at();
+        gtk_label_set_text(GTK_LABEL(headline_),
+                           first ? "Checking for updates…"
+                                 : headline(status_, backend_.restart_required(status_)).c_str());
+        update_checked();
+        update_packages();
+        update_firmware();
+        update_system();
+        gtk_widget_set_visible(review_button_, status_.updates() + status_.firmware() > 0);
+        gtk_widget_set_visible(run_restart_, !updating_ && backend_.restart_required(status_));
+        if (!checks_.empty())
+            update_selection();
+    }
+
+    void Window::update_checked() {
+        gtk_widget_set_visible(spinner_, checking_);
+        gtk_spinner_set_spinning(GTK_SPINNER(spinner_), checking_);
+        gtk_widget_set_sensitive(reload_, !busy_);
+        const int64_t checked = status_.checked_at();
+        gtk_label_set_text(GTK_LABEL(checked_),
+                           checking_ && !checked ? "This takes a few seconds"
+                           : checking_           ? "Checking again…"
+                           : checked ? ("Last checked " + ago(checked, g_get_real_time() / G_USEC_PER_SEC)).c_str()
+                                     : "");
+    }
+
+    void Window::update_packages() {
+        clear(packages_.rows);
+        size_t updates = 0;
+        bool failed = false, checked = false;
+        for (const auto& [id, name] : PACKAGE_SOURCES) {
+            const Source& source = status_.sources[id];
+            updates += source.items.size();
+            failed |= source.state == State::Error;
+            checked |= source.state == State::Ok;
+            if (source.state == State::Unknown || source.state == State::Unavailable)
+                continue;
+            const bool error = source.state == State::Error;
+            GtkWidget* detail = error ? ellipsized("Unable to check. " + source.error, "maintenance-alert") : nullptr;
+            GtkWidget* value = error && source.items.empty() ? nullptr : label(std::to_string(source.items.size()));
+            if (value)
+                gtk_widget_add_css_class(value, source.items.empty() ? "maintenance-dim" : "maintenance-count");
+            gtk_box_append(GTK_BOX(packages_.rows), row(label(name), detail, value));
+        }
+        if (updates > 0)
+            set_section(packages_, std::to_string(updates) + " available", "maintenance-pending");
+        else if (failed)
+            set_section(packages_, "Unable to check", "maintenance-alert");
+        else
+            set_section(packages_, checked ? "Up to date" : "", "maintenance-dim");
+        if ((updates > 0 || failed) && !std::exchange(opened_, true))
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(packages_.header), TRUE);
+    }
+
+    void Window::update_firmware() {
+        clear(firmware_.rows);
+        const Source& source = status_.sources[FIRMWARE];
+        gtk_widget_set_visible(firmware_.box, source.state != State::Unavailable);
+        for (const Item& item : source.items)
+            gtk_box_append(GTK_BOX(firmware_.rows), item_row(item));
+        if (source.state == State::Error)
+            gtk_box_append(GTK_BOX(firmware_.rows), wrapped(source.error, "maintenance-alert"));
+
+        if (!source.items.empty())
+            set_section(firmware_, std::to_string(source.items.size()) + " available", "maintenance-pending");
+        else if (source.state == State::Error)
+            set_section(firmware_, "Unable to check", "maintenance-alert");
+        else
+            set_section(firmware_, source.state == State::Ok ? "Up to date" : "", "maintenance-dim");
+    }
+
+    void Window::update_system() {
+        clear(system_.rows);
+        auto add = [this](const std::string& title, const std::vector<std::string>& names, const std::string& value) {
+            GtkWidget* detail = ellipsized(joined(names, ", "), "maintenance-dim");
+            gtk_widget_set_tooltip_text(detail, joined(names, "\n").c_str());
+            GtkWidget* size = value.empty() ? nullptr : label(value, "maintenance-dim");
+            gtk_box_append(GTK_BOX(system_.rows), row(label(title), detail, size));
+        };
+
+        const bool restart = backend_.restart_required(status_);
+        if (restart)
+            gtk_box_append(GTK_BOX(system_.rows),
+                           row(wrapped("An update takes effect after you restart.", "maintenance-dim"),
+                               nullptr,
+                               restart_button()));
+        if (const auto& files = cleanup_.config_files; !files.empty())
+            add(count(files.size(), "config file to merge", "config files to merge"), files, "");
+        if (const auto& orphans = cleanup_.orphans; !orphans.empty())
+            add(count(orphans.size(), "unused package", "unused packages"), orphans, "");
+        if (const auto& old = cleanup_.old_packages; !old.empty()) {
+            char* size = g_format_size(static_cast<guint64>(cleanup_.old_packages_size));
+            gtk_box_append(GTK_BOX(system_.rows),
+                           row(label(count(old.size(), "old package download", "old package downloads")),
+                               nullptr,
+                               label(size, "maintenance-dim")));
+            g_free(size);
+        }
+        set_section(system_,
+                    restart ? "Restart required" : "No restart needed",
+                    restart ? "maintenance-pending" : "maintenance-dim");
+    }
+
+    void Window::show_page(const char* name) {
+        const std::string page = name;
+        gtk_stack_set_visible_child_name(GTK_STACK(stack_), name);
+        gtk_widget_set_visible(back_, page == "review");
+        gtk_widget_set_visible(reload_, page == "main");
+    }
+
+    void Window::show_main() { show_page("main"); }
+
+    void Window::show_review() {
+        fill_review();
+        show_page("review");
+        gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(review_scroll_)), 0);
+    }
+
+    GtkWidget* Window::build_review() {
+        GtkWidget* page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(page, "maintenance-page");
+
+        review_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        review_scroll_ = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(review_scroll_), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(review_scroll_), review_);
+        gtk_widget_set_vexpand(review_scroll_, TRUE);
+        gtk_box_append(GTK_BOX(page), review_scroll_);
+
+        selection_ = label("", "maintenance-selection");
+        gtk_box_append(GTK_BOX(page), selection_);
+        apply_ = gtk_button_new_with_label("Update");
+        gtk_widget_add_css_class(apply_, "maintenance-primary");
+        g_signal_connect_swapped(apply_, "clicked", G_CALLBACK(+[](Window* w) { w->start_update(); }), this);
+        gtk_box_append(GTK_BOX(page), apply_);
+        return page;
+    }
+
+    void Window::fill_review() {
+        clear(review_);
+        checks_.clear();
+
+        auto card = [this] {
+            GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+            gtk_widget_add_css_class(box, "maintenance-section");
+            gtk_widget_add_css_class(box, "maintenance-group");
+            gtk_box_append(GTK_BOX(review_), box);
+            return box;
+        };
+
+        if (!status_.news.empty()) {
+            GtkWidget* box = card();
+            gtk_box_append(GTK_BOX(box), label("Read before updating", "maintenance-title"));
+            for (const News& n : status_.news) {
+                GtkWidget* link = gtk_link_button_new_with_label(n.link.c_str(), n.title.c_str());
+                gtk_widget_add_css_class(link, "maintenance-link");
+                GtkWidget* text = gtk_button_get_child(GTK_BUTTON(link));
+                gtk_label_set_wrap(GTK_LABEL(text), TRUE);
+                gtk_label_set_xalign(GTK_LABEL(text), 0);
+                gtk_box_append(GTK_BOX(box), link);
+            }
+        }
+
+        auto group = [&](const char* id, const char* name, const char* note, bool selected) {
+            std::vector<Item> items = status_.sources[id].items;
+            if (items.empty())
+                return;
+            // Removals first: they are what a reader must not miss.
+            std::ranges::stable_partition(items, [](const Item& i) { return i.new_version.empty(); });
+            GtkWidget* box = card();
+            GtkWidget* check = gtk_check_button_new_with_label(name);
+            gtk_widget_add_css_class(check, "maintenance-title");
+            gtk_widget_set_hexpand(check, TRUE);
+            gtk_check_button_set_active(GTK_CHECK_BUTTON(check), selected && can_apply(id));
+            gtk_widget_set_sensitive(check, can_apply(id));
+            g_signal_connect_swapped(check, "toggled", G_CALLBACK(+[](Window* w) { w->update_selection(); }), this);
+            checks_[id] = check;
+            GtkWidget* header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+            gtk_box_append(GTK_BOX(header), check);
+            gtk_box_append(GTK_BOX(header), label(std::to_string(items.size()), "maintenance-count"));
+            gtk_box_append(GTK_BOX(box), header);
+            if (!can_apply(id))
+                gtk_box_append(GTK_BOX(box), wrapped("Cannot be installed from here yet.", "maintenance-note"));
+            else if (note)
+                gtk_box_append(GTK_BOX(box), wrapped(note, "maintenance-note"));
+            for (const Item& item : items) {
+                gtk_box_append(GTK_BOX(box), item_row(item));
+                if (!item.notes.empty())
+                    gtk_box_append(GTK_BOX(box), wrapped(item.notes, "maintenance-notes"));
+                if (item.restart)
+                    gtk_box_append(GTK_BOX(box), wrapped("Needs a restart to finish.", "maintenance-notes"));
+            }
+        };
+        group(ARCH, "Arch repositories", nullptr, true);
+        group(AUR,
+              "AUR",
+              "Maintained by the community, not by Arch. Updating runs their build scripts on this computer.",
+              true);
+        group(FLATPAK, "Flatpak", nullptr, true);
+        group(FIRMWARE,
+              "Firmware",
+              "Keep the computer plugged in, and do not turn it off while firmware is updating.",
+              false);
+        update_selection();
+    }
+
+    void Window::update_selection() {
+        size_t selected = 0, total = 0;
+        for (const auto& [id, check] : checks_) {
+            const size_t n = status_.sources[id].items.size();
+            total += n;
+            if (gtk_check_button_get_active(GTK_CHECK_BUTTON(check)))
+                selected += n;
+        }
+        gtk_label_set_text(
+            GTK_LABEL(selection_),
+            (std::to_string(selected) + " of " + count(total, "update", "updates") + " selected").c_str());
+        gtk_widget_set_sensitive(apply_, selected > 0 && !busy_);
+    }
+
+    GtkWidget* Window::build_run() {
+        GtkWidget* page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(page, "maintenance-page");
+
+        run_headline_ = wrapped("", "maintenance-headline");
+        gtk_box_append(GTK_BOX(page), run_headline_);
+        run_bar_ = gtk_progress_bar_new();
+        gtk_box_append(GTK_BOX(page), run_bar_);
+        run_text_ = ellipsized("", "maintenance-dim");
+        gtk_box_append(GTK_BOX(page), run_text_);
+
+        run_notice_ = wrapped("", "maintenance-notice");
+        gtk_box_append(GTK_BOX(page), run_notice_);
+        run_question_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+        gtk_widget_add_css_class(run_question_, "maintenance-notice");
+        gtk_box_append(GTK_BOX(page), run_question_);
+
+        GtkWidget* scrolled = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        run_results_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+        gtk_box_append(GTK_BOX(scrolled), run_results_);
+
+        GtkWidget* details = gtk_expander_new("Details");
+        gtk_widget_add_css_class(details, "maintenance-details");
+        run_log_ = gtk_text_view_new();
+        gtk_text_view_set_editable(GTK_TEXT_VIEW(run_log_), FALSE);
+        gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(run_log_), FALSE);
+        gtk_text_view_set_monospace(GTK_TEXT_VIEW(run_log_), TRUE);
+        gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(run_log_), GTK_WRAP_WORD_CHAR);
+        gtk_expander_set_child(GTK_EXPANDER(details), run_log_);
+        gtk_box_append(GTK_BOX(scrolled), details);
+
+        GtkWidget* scroll = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), scrolled);
+        gtk_widget_set_vexpand(scroll, TRUE);
+        gtk_widget_set_margin_top(scroll, 16);
+        gtk_box_append(GTK_BOX(page), scroll);
+
+        run_hint_ =
+            wrapped("You can close this window. Updating carries on, and a notification tells you when it is done.",
+                    "maintenance-selection");
+        gtk_box_append(GTK_BOX(page), run_hint_);
+        run_cancel_ = gtk_button_new_with_label("Cancel");
+        gtk_widget_add_css_class(run_cancel_, "maintenance-button");
+        g_signal_connect_swapped(run_cancel_,
+                                 "clicked",
+                                 G_CALLBACK(+[](Window* w) {
+                                     gtk_widget_set_sensitive(w->run_cancel_, FALSE);
+                                     gtk_button_set_label(GTK_BUTTON(w->run_cancel_), "Cancelling…");
+                                     if (w->answer_)
+                                         w->answer(w->safe_answer_);
+                                     if (w->token_)
+                                         g_cancellable_cancel(w->token_);
+                                 }),
+                                 this);
+        gtk_box_append(GTK_BOX(page), run_cancel_);
+        run_restart_ = restart_button();
+        gtk_box_append(GTK_BOX(page), run_restart_);
+        run_done_ = gtk_button_new_with_label("Done");
+        gtk_widget_add_css_class(run_done_, "maintenance-primary");
+        g_signal_connect_swapped(run_done_, "clicked", G_CALLBACK(+[](Window* w) { w->show_main(); }), this);
+        gtk_box_append(GTK_BOX(page), run_done_);
+        return page;
+    }
+
+    void Window::start_update() {
+        std::vector<Step> steps;
+        for (const auto& [id, name] : SOURCES)
+            if (const auto it = checks_.find(id);
+                it != checks_.end() && gtk_check_button_get_active(GTK_CHECK_BUTTON(it->second)))
+                steps.push_back({id, status_.sources[id].items});
+        if (busy_ || steps.empty())
+            return;
+
+        busy_ = updating_ = true;
+        follow_ups_.clear();
+        clear(run_results_);
+        clear(run_question_);
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(run_log_)), "", 0);
+        gtk_label_set_text(GTK_LABEL(run_headline_), "Updating…");
+        gtk_label_set_text(GTK_LABEL(run_text_), "");
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(run_bar_), 0);
+        for (GtkWidget* w : {run_bar_, run_text_, run_hint_})
+            gtk_widget_set_visible(w, TRUE);
+        for (GtkWidget* w : {run_notice_, run_question_, run_done_, run_restart_, run_cancel_})
+            gtk_widget_set_visible(w, FALSE);
+        update_checked();
+        show_page("run");
+
+        std::thread([this, steps, backend = backend_] {
+            RunObserver observer(*this);
+            const std::vector<Result> results = backend.update(steps, observer);
+            on_main([this, results] { finish_update(results); });
+            // What is left, and whether to restart. Quitting waits for this, so the next start shows the truth.
+            on_main([this, status = backend.check()] { status_ = status; });
+            on_main([this] { finished(); });
+        }).detach();
+    }
+
+    void Window::finish_update(const std::vector<Result>& results) {
+        updating_ = false;
+        const auto outcome = [&results](Result::Outcome o) {
+            return std::ranges::count_if(results, [o](const Result& r) { return r.outcome == o; });
+        };
+        const bool done = outcome(Result::Done) > 0;
+        const std::string title = outcome(Result::Failed)      ? done ? "Some updates failed" : "Updating failed"
+                                  : outcome(Result::Cancelled) ? done ? "Some updates were skipped" : "Update cancelled"
+                                                               : "Updates installed";
+        gtk_label_set_text(GTK_LABEL(run_headline_), title.c_str());
+        for (GtkWidget* w : {run_bar_, run_text_, run_hint_, run_notice_, run_cancel_})
+            gtk_widget_set_visible(w, FALSE);
+        gtk_widget_set_visible(run_done_, TRUE);
+
+        for (const Result& r : results) {
+            const auto* source = std::ranges::find_if(SOURCES, [&r](const Label& l) { return r.id == l.id; });
+            GtkWidget* card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+            gtk_widget_add_css_class(card, "maintenance-section");
+            gtk_widget_add_css_class(card, "maintenance-group");
+            GtkWidget* value = r.outcome == Result::Done     ? label("Installed", "maintenance-dim")
+                               : r.outcome == Result::Failed ? label("Failed", "maintenance-alert")
+                                                             : label("Skipped", "maintenance-dim");
+            GtkWidget* error = r.error.empty() ? nullptr : wrapped(r.error, "maintenance-dim");
+            if (error)
+                gtk_label_set_selectable(GTK_LABEL(error), TRUE);
+            gtk_box_append(GTK_BOX(card), row(label(source->name, "maintenance-name"), error, value));
+            gtk_box_append(GTK_BOX(run_results_), card);
+        }
+        for (const std::string& text : follow_ups_)
+            gtk_box_append(GTK_BOX(run_results_), wrapped(text, "maintenance-notice"));
+
+        if (closing_)
+            notify(title.c_str(), joined(follow_ups_, "\n").c_str());
+    }
+
+    void Window::ask(const Question& question, std::function<void(int)> answer) {
+        answer_ = std::move(answer);
+        safe_answer_ = question.safe;
+        clear(run_question_);
+        gtk_widget_set_visible(run_question_, TRUE);
+        gtk_box_append(GTK_BOX(run_question_), wrapped(question.text, "maintenance-question"));
+        GtkWidget* buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_widget_set_halign(buttons, GTK_ALIGN_END);
+        for (size_t i = 0; i < question.choices.size(); i++) {
+            GtkWidget* button = gtk_button_new_with_label(question.choices[i].c_str());
+            gtk_widget_add_css_class(button, "maintenance-button");
+            g_object_set_data(G_OBJECT(button), "choice", GINT_TO_POINTER(static_cast<int>(i)));
+            g_signal_connect(button,
+                             "clicked",
+                             G_CALLBACK(+[](GtkButton* b, Window* w) {
+                                 w->answer(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(b), "choice")));
+                             }),
+                             this);
+            gtk_box_append(GTK_BOX(buttons), button);
+        }
+        gtk_box_append(GTK_BOX(run_question_), buttons);
+        // It waits for an answer, so a closed window has to come back.
+        closing_ = false;
+        gtk_window_present(GTK_WINDOW(window_));
+    }
+
+    void Window::answer(int choice) {
+        gtk_widget_set_visible(run_question_, FALSE);
+        if (auto reply = std::exchange(answer_, nullptr))
+            reply(choice);
+    }
+
+    void Window::stoppable(GCancellable* token) {
+        g_clear_object(&token_);
+        token_ = token;
+        gtk_widget_set_visible(run_cancel_, token != nullptr);
+        gtk_widget_set_sensitive(run_cancel_, TRUE);
+        gtk_button_set_label(GTK_BUTTON(run_cancel_), "Cancel");
+    }
+
+    void Window::append_log(const std::string& line) {
+        GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(run_log_));
+        GtkTextIter end;
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        gtk_text_buffer_insert(buffer, &end, (line + "\n").c_str(), -1);
+    }
+
+} // namespace fenriz::maintenance

@@ -446,6 +446,99 @@ window.fenriz-shot { background: transparent; }
 .fenriz-bar .bar-tray-item:hover { background-color: alpha(currentColor, 0.1); }
 .fenriz-bar .bar-tray-item.attention { background-color: alpha(@fenriz_error, 0.3); }
 .fenriz-bar popover.menu > contents { min-width: 180px; border-radius: 12px; background-color: @fenriz_fill_popover; }
+
+window.fenriz-maintenance { background-color: @window_bg_color; }
+.fenriz-maintenance headerbar { border: none; box-shadow: none; background: transparent; }
+.fenriz-maintenance headerbar button { border: none; box-shadow: none; background: transparent; }
+.fenriz-maintenance headerbar button:hover { background-color: alpha(currentColor, 0.08); }
+.fenriz-maintenance scrolledwindow { background: transparent; }
+.fenriz-maintenance :focus { outline: none; }
+.fenriz-maintenance :focus-visible { outline: 2px solid @fenriz_accent; outline-offset: -2px; }
+.fenriz-maintenance .maintenance-page { padding: 8px 24px 24px 24px; }
+.fenriz-maintenance .maintenance-headline { font-size: 1.8em; font-weight: 700; }
+.fenriz-maintenance .maintenance-checked { margin: 4px 0 20px 0; min-height: 20px; }
+.fenriz-maintenance .maintenance-dim,
+.fenriz-maintenance .maintenance-version,
+.fenriz-maintenance .maintenance-selection { color: alpha(currentColor, 0.65); }
+.fenriz-maintenance .maintenance-version,
+.fenriz-maintenance .maintenance-count { font-feature-settings: "tnum"; }
+/* leans towards the text colour, or the pastel is unreadable on a light theme */
+.fenriz-maintenance .maintenance-alert { color: mix(@fenriz_error, currentColor, 0.4); }
+.fenriz-maintenance .maintenance-title,
+.fenriz-maintenance .maintenance-name,
+.fenriz-maintenance .maintenance-count { font-weight: 600; }
+.fenriz-maintenance .maintenance-pending { font-weight: 600; color: @fenriz_accent; }
+.fenriz-maintenance .maintenance-section { border-radius: 14px; background-color: alpha(currentColor, 0.06); }
+.fenriz-maintenance .maintenance-header {
+  padding: 12px 14px;
+  border: none;
+  border-radius: 14px;
+  box-shadow: none;
+  background: transparent;
+}
+.fenriz-maintenance .maintenance-header:hover { background-color: alpha(currentColor, 0.05); }
+.fenriz-maintenance .maintenance-rows { padding: 0 18px 10px 42px; }
+.fenriz-maintenance .maintenance-row { padding: 6px 0; }
+.fenriz-maintenance .maintenance-group { padding: 12px 16px; }
+.fenriz-maintenance .maintenance-note { margin: 4px 0; font-size: 0.9em; color: alpha(currentColor, 0.75); }
+.fenriz-maintenance .maintenance-notes {
+  margin-bottom: 6px;
+  font-size: 0.9em;
+  color: alpha(currentColor, 0.65);
+}
+.fenriz-maintenance .maintenance-link { padding: 4px 0; border: none; box-shadow: none; background: transparent; }
+.fenriz-maintenance check:checked {
+  color: @fenriz_on_accent;
+  border-color: transparent;
+  background-color: @fenriz_accent;
+}
+.fenriz-maintenance .maintenance-selection { margin: 12px 0 8px 0; }
+.fenriz-maintenance .maintenance-primary {
+  margin-top: 12px;
+  padding: 10px;
+  border: none;
+  border-radius: 12px;
+  box-shadow: none;
+  font-weight: 600;
+  color: @fenriz_on_accent;
+  background-image: linear-gradient(135deg, @fenriz_accent, @fenriz_accent2);
+}
+.fenriz-maintenance .maintenance-selection + .maintenance-primary { margin-top: 0; }
+.fenriz-maintenance .maintenance-primary:disabled { opacity: 0.5; }
+.fenriz-maintenance .maintenance-button {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 10px;
+  box-shadow: none;
+  background-image: none;
+  background-color: alpha(currentColor, 0.1);
+}
+.fenriz-maintenance .maintenance-button:hover { background-color: alpha(currentColor, 0.16); }
+.fenriz-maintenance .maintenance-button.confirm { color: @fenriz_on_error; background-color: @fenriz_error; }
+.fenriz-maintenance .maintenance-notice {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  font-weight: 600;
+  background-color: alpha(@fenriz_accent, 0.18);
+}
+.fenriz-maintenance progressbar { margin: 16px 0 8px 0; }
+.fenriz-maintenance progressbar trough {
+  min-height: 8px;
+  border: none;
+  border-radius: 4px;
+  background-color: alpha(currentColor, 0.12);
+}
+.fenriz-maintenance progressbar progress {
+  min-height: 8px;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background-image: linear-gradient(90deg, @fenriz_accent, @fenriz_accent2);
+}
+.fenriz-maintenance .maintenance-details { color: alpha(currentColor, 0.65); }
+.fenriz-maintenance textview,
+.fenriz-maintenance textview text { font-size: 0.9em; color: inherit; background: transparent; }
 )css";
 
     } // namespace
@@ -461,6 +554,7 @@ window.fenriz-shot { background: transparent; }
                                  "window.fenriz-island",
                                  "window.fenriz-osd",
                                  "window.fenriz-notify",
+                                 "window.fenriz-maintenance",
                                  "popover > contents"})
             for (const char* widget : {"", " button", " entry", " modelbutton"})
                 selectors += std::string(selectors.empty() ? "" : ", ") + root + widget;

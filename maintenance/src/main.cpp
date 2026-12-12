@@ -1,0 +1,125 @@
+#include <gtk/gtk.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
+
+#include "check.hpp"
+#include "config.hpp"
+#include "log.hpp"
+#include "root.hpp"
+#include "system.hpp"
+#include "theme.hpp"
+#include "window.hpp"
+
+using namespace fenriz::maintenance;
+
+namespace {
+
+    void print_source(const char* label, const Source& source) {
+        switch (source.state) {
+        case State::Unavailable:
+            printf("%s: not available\n", label);
+            return;
+        case State::Error:
+            printf("%s: unable to check (%s)\n", label, source.error.c_str());
+            break;
+        default:
+            printf("%s: %zu\n", label, source.items.size());
+        }
+        for (const Item& i : source.items)
+            printf("  %s  %s -> %s\n",
+                   i.name.c_str(),
+                   i.old_version.empty() ? "new" : i.old_version.c_str(),
+                   i.new_version.empty()            ? "removed"
+                   : i.new_version == i.old_version ? "new build"
+                                                    : i.new_version.c_str());
+    }
+
+    int check() {
+        Status status = check_all();
+        printf("%s\n\n", headline(status, restart_required(status)).c_str());
+        print_source("Arch repositories", status.sources[ARCH]);
+        print_source("AUR", status.sources[AUR]);
+        print_source("Flatpak", status.sources[FLATPAK]);
+        print_source("Firmware", status.sources[FIRMWARE]);
+        for (const News& n : status.news)
+            printf("News: %s  %s\n", n.title.c_str(), n.link.c_str());
+
+        try {
+            const Cleanup c = find_cleanup();
+            char* size = g_format_size(static_cast<guint64>(c.old_packages_size));
+            printf("Config files to merge: %zu\nUnused packages: %zu\nOld cached packages: %zu (%s)\n",
+                   c.config_files.size(),
+                   c.orphans.size(),
+                   c.old_packages.size(),
+                   size);
+            g_free(size);
+        } catch (const std::exception& e) {
+            g_warning("cleanup: %s", e.what());
+        }
+        return status.failed() ? 1 : 0;
+    }
+
+    // What the window runs through pkexec. Takes nothing from the environment or the command line.
+    int system_upgrade() {
+        if (geteuid() != 0) {
+            fprintf(stderr, "--system-upgrade needs root, and is for the window to use\n");
+            return 2;
+        }
+        try {
+            return serve_upgrade(PacmanConfig::load());
+        } catch (const std::exception& e) {
+            fprintf(stderr, "%s\n", e.what());
+            return 1;
+        }
+    }
+
+    // One process per session: a second launch only raises the window of the first.
+    int window(char* name) {
+        std::unique_ptr<Window> window;
+        GtkApplication* app = gtk_application_new("dev.fenriz.Maintenance", G_APPLICATION_DEFAULT_FLAGS);
+        g_signal_connect(app,
+                         "startup",
+                         G_CALLBACK(+[](GtkApplication*, gpointer) {
+                             fenriz::desktop::log::init("fenriz-maintenance");
+                             fenriz::desktop::theme::install(fenriz::desktop::Config::load());
+                         }),
+                         nullptr);
+        g_signal_connect(app,
+                         "activate",
+                         G_CALLBACK(+[](GtkApplication* app, std::unique_ptr<Window>* window) {
+                             if (!*window)
+                                 *window = std::make_unique<Window>(
+                                     app,
+                                     Backend{Status::load,
+                                             check_all,
+                                             find_cleanup,
+                                             restart_required,
+                                             [](const Status& s) {
+                                                 return stale(
+                                                     s, g_get_real_time() / G_USEC_PER_SEC, packages_changed());
+                                             },
+                                             run_update});
+                             (*window)->present();
+                         }),
+                         &window);
+        const int status = g_application_run(G_APPLICATION(app), 1, &name);
+        window.reset();
+        g_object_unref(app);
+        return status;
+    }
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "--check"))
+        return check();
+    if (argc == 2 && !strcmp(argv[1], "--system-upgrade"))
+        return system_upgrade();
+    if (argc == 1)
+        return window(argv[0]);
+    fprintf(stderr, "usage: fenriz-maintenance [--check]\n");
+    return 2;
+}
