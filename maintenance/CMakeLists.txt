@@ -79,6 +79,20 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/fenriz-maintenance.service data/fenriz
 configure_file(data/dev.fenriz.Maintenance.service.in dev.fenriz.Maintenance.service @ONLY)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dev.fenriz.Maintenance.service
         DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/services)
+configure_file(data/dev.fenriz.Maintenance.desktop.in dev.fenriz.Maintenance.desktop @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dev.fenriz.Maintenance.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES data/dev.fenriz.Maintenance.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+
+set(CPACK_SET_DESTDIR ON)
+set(CPACK_PACKAGE_NAME "fenriz-maintenance")
+set(CPACK_PACKAGE_VENDOR "zackb")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "System updates and maintenance for Arch Linux")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+# drop the -Linux suffix so the name matches the release tag
+set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}")
+set(CPACK_GENERATOR "TGZ") # libalpm makes it Arch only
+include(CPack)
 
 enable_testing()
 foreach(name status parsers apply)

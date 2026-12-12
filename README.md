@@ -37,6 +37,8 @@ yay -S fenriz
 yay -S fenriz-desktop       # optional desktop shell (wallpaper, lock screen, launcher, notifications, etc.)
 
 yay -S fenriz-bar           # optional bar (wifi, bluetooth, battery, volume, brightness, etc.)
+
+yay -S fenriz-maintenance   # optional system updates (Arch, AUR, Flatpak, firmware)
 ```
 
 #### Other distros
@@ -144,6 +146,10 @@ Likewise, if you want a bar that works out of the box, try [fenriz-bar](bar). It
 - Workspace switcher
 - Media controls - play/pause, next/prev, volume, etc. (MPRIS)
 - Theme - respects the same colors from the wallpaper as [desktop](#desktop)
+
+## Maintenance
+On Arch, [fenriz-maintenance](maintenance) reviews and installs updates from the repositories, the AUR, Flatpak and firmware
+in one window, and cleans up after them. It works in any desktop.
 
 ## Multi-monitor and clamshell
 
