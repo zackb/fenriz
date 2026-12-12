@@ -4,6 +4,8 @@
 
 #include <string>
 
+#include "config.hpp"
+
 namespace fenriz::desktop::spawn {
 
     // Launch a desktop entry.
@@ -14,5 +16,8 @@ namespace fenriz::desktop::spawn {
 
     // Run a shell command with `arg` available as $1.
     bool hook(const std::string& cmd, const std::string& arg);
+
+    // The terminal command to offer
+    std::string resolve_terminal(const Config& cfg);
 
 } // namespace fenriz::desktop::spawn

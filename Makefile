@@ -23,6 +23,7 @@ reinstall: release
 	$(MAKE) -C bar release
 	sudo $(MAKE) -C bar install
 	sudo $(MAKE) -C bar install-plugins
+	sudo $(MAKE) -C maintenance install
 
 package: release
 	cd build/release && cpack
@@ -60,6 +61,20 @@ package-bar:
 
 run-bar:
 	$(MAKE) -C bar run
+
+# fenriz-maintenance, Arch only
+.PHONY: maintenance install-maintenance run-maintenance package-maintenance
+maintenance:
+	$(MAKE) -C maintenance
+
+install-maintenance:
+	$(MAKE) -C maintenance install
+
+package-maintenance:
+	$(MAKE) -C maintenance package
+
+run-maintenance:
+	$(MAKE) -C maintenance run
 
 SOURCES = find ./src ./tests \( -name "*.cpp" -o -name "*.hpp" -o -name "*.c" -o -name "*.h" \) -print0
 

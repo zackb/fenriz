@@ -133,3 +133,4 @@ idle_dpms = 900
 # plugin = mlb,      fenriz-plugin-mlb -team SEA
 # plugin = weather,  fenriz-plugin-weather -lat 47.61 -lon -122.33 -fahrenheit
 # plugin = calendar, fenriz-plugin-calendar
+# plugin = maintenance, fenriz-maintenance --bar

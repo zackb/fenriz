@@ -143,6 +143,10 @@ These live in `plugins/`: `make -C bar plugins`, `make -C bar install-plugins`. 
 Open-Meteo weather, upcoming events from a vdirsyncer store in `~/.local/share/calendars`, and a count of pending
 repo, AUR and Flatpak updates whose capsule runs `-run` (default `yay -Syu`) in a terminal.
 
+`plugin = maintenance, fenriz-maintenance --bar` shows what Fenriz Maintenance last found: pending updates, firmware or
+a needed restart, and nothing otherwise. A click opens it. Turn on its background checks (under System) to keep it
+current. It replaces `updates`.
+
 Each line replaces the slots it names; `null` clears one. Unchanged slots cost nothing, so a plugin may resend
 everything each poll.
 

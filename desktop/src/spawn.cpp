@@ -4,6 +4,8 @@
 #include <gio/gdesktopappinfo.h>
 #include <unistd.h>
 
+#include <cstdlib>
+
 namespace fenriz::desktop::spawn {
 
     namespace {
@@ -79,6 +81,24 @@ namespace fenriz::desktop::spawn {
             g_error_free(err);
         }
         return ok;
+    }
+
+    std::string resolve_terminal(const Config& cfg) {
+        auto in_path = [](const char* name) {
+            char* found = g_find_program_in_path(name);
+            bool ok = found != nullptr;
+            g_free(found);
+            return ok;
+        };
+
+        if (!cfg.terminal.empty())
+            return cfg.terminal; // trusted verbatim: it may be a full command line
+        if (const char* env = std::getenv("TERMINAL"); env && *env && in_path(env))
+            return env;
+        for (const char* candidate : {"foot", "ghostty", "kitty", "alacritty", "wezterm", "xterm"})
+            if (in_path(candidate))
+                return candidate;
+        return "";
     }
 
 } // namespace fenriz::desktop::spawn

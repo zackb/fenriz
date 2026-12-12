@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "config.hpp"
+#include "spawn.hpp"
 
 namespace fenriz::desktop::menu {
 
@@ -20,8 +21,7 @@ namespace fenriz::desktop::menu {
 
     void show_icons(GtkWidget* popover);
 
-    // The terminal command to offer
-    std::string resolve_terminal(const Config& cfg);
+    using spawn::resolve_terminal;
 
     // `fenrizctl exit` when running under fenriz, otherwise a logind session teardown.
     std::string logout_command();

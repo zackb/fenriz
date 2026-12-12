@@ -4,8 +4,9 @@
 # Usage: ./scripts/release.sh <version>
 # Example: ./scripts/release.sh 0.1.0
 #
-# Releases the compositor, fenriz-desktop and fenriz-bar together under one tag: nine
-# assets (tar.gz + deb + rpm each) on one GitHub release, and six AUR packages.
+# Releases the compositor, fenriz-desktop, fenriz-bar and fenriz-maintenance together under
+# one tag: ten assets (tar.gz + deb + rpm each, only a tar.gz for the Arch-only
+# fenriz-maintenance) on one GitHub release, and eight AUR packages.
 
 set -e
 
@@ -21,6 +22,7 @@ REPO_ROOT=$(git rev-parse --show-toplevel)
 ASSET_DIR="$REPO_ROOT/build/release"
 DESKTOP_ASSET_DIR="$REPO_ROOT/desktop/build/release"
 BAR_ASSET_DIR="$REPO_ROOT/bar/build/release"
+MAINTENANCE_ASSET_DIR="$REPO_ROOT/maintenance/build/release"
 
 # Publishes packaging/aur/<name>/PKGBUILD into the sibling AUR checkout. pkgver and,
 # for -bin packages, sha256sums are the only fields rewritten; the rest is verbatim.
@@ -80,7 +82,8 @@ echo "🚀 Starting release process for $TAG..."
 sed -i "s/project(fenriz VERSION [0-9.]*/project(fenriz VERSION $VERSION/" "$REPO_ROOT/CMakeLists.txt"
 sed -i "s/project(fenriz-desktop VERSION [0-9.]*/project(fenriz-desktop VERSION $VERSION/" "$REPO_ROOT/desktop/CMakeLists.txt"
 sed -i "s/project(fenriz-bar VERSION [0-9.]*/project(fenriz-bar VERSION $VERSION/" "$REPO_ROOT/bar/CMakeLists.txt"
-git add "$REPO_ROOT/CMakeLists.txt" "$REPO_ROOT/desktop/CMakeLists.txt" "$REPO_ROOT/bar/CMakeLists.txt"
+sed -i "s/project(fenriz-maintenance VERSION [0-9.]*/project(fenriz-maintenance VERSION $VERSION/" "$REPO_ROOT/maintenance/CMakeLists.txt"
+git add "$REPO_ROOT/CMakeLists.txt" "$REPO_ROOT"/{desktop,bar,maintenance}/CMakeLists.txt
 git commit -m "chore: bump version to $VERSION" || true
 
 # 3. Tag and Push
@@ -95,14 +98,16 @@ git push origin "$TAG"
 
 # 4. Build Packages
 echo "📦 Building packages..."
-rm -rf "$ASSET_DIR" "$DESKTOP_ASSET_DIR" "$BAR_ASSET_DIR"
+rm -rf "$ASSET_DIR" "$DESKTOP_ASSET_DIR" "$BAR_ASSET_DIR" "$MAINTENANCE_ASSET_DIR"
 make package
 make package-desktop
 make package-bar
+make package-maintenance
 
 TARBALL="$ASSET_DIR/fenriz-$VERSION.tar.gz"
 DESKTOP_TARBALL="$DESKTOP_ASSET_DIR/fenriz-desktop-$VERSION.tar.gz"
 BAR_TARBALL="$BAR_ASSET_DIR/fenriz-bar-$VERSION.tar.gz"
+MAINTENANCE_TARBALL="$MAINTENANCE_ASSET_DIR/fenriz-maintenance-$VERSION.tar.gz"
 
 # 5. Create GitHub Release
 echo "🌐 Creating GitHub Release..."
@@ -116,6 +121,7 @@ gh release create "$TAG" \
     "$BAR_TARBALL" \
     "$(ls "$BAR_ASSET_DIR"/fenriz-bar-"$VERSION"*.deb | head -n 1)" \
     "$(ls "$BAR_ASSET_DIR"/fenriz-bar-"$VERSION"*.rpm | head -n 1)" \
+    "$MAINTENANCE_TARBALL" \
     --title "Release $TAG" --generate-notes
 
 # 6. Update AUR
@@ -126,5 +132,7 @@ update_aur fenriz-desktop-git "$VERSION"
 update_aur fenriz-desktop-bin "$VERSION" "$DESKTOP_TARBALL"
 update_aur fenriz-bar-git "$VERSION"
 update_aur fenriz-bar-bin "$VERSION" "$BAR_TARBALL"
+update_aur fenriz-maintenance-git "$VERSION"
+update_aur fenriz-maintenance-bin "$VERSION" "$MAINTENANCE_TARBALL"
 
 echo "✅ Full release $VERSION successfully deployed to GitHub and AUR!"

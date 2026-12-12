@@ -108,24 +108,6 @@ namespace fenriz::desktop::menu {
         }
     }
 
-    std::string resolve_terminal(const Config& cfg) {
-        auto in_path = [](const char* name) {
-            char* found = g_find_program_in_path(name);
-            bool ok = found != nullptr;
-            g_free(found);
-            return ok;
-        };
-
-        if (!cfg.terminal.empty())
-            return cfg.terminal; // trusted verbatim: it may be a full command line
-        if (const char* env = std::getenv("TERMINAL"); env && *env && in_path(env))
-            return env;
-        for (const char* candidate : {"foot", "ghostty", "kitty", "alacritty", "wezterm", "xterm"})
-            if (in_path(candidate))
-                return candidate;
-        return "";
-    }
-
     std::string logout_command() {
         // fenrizctl only means anything when a fenriz is actually listening.
         if (const char* sock = std::getenv("FENRIZ_SOCKET"); sock && *sock) {

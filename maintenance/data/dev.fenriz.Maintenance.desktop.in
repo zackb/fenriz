@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Maintenance
+GenericName=System Updates
+Comment=Check for and install updates
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/fenriz-maintenance
+Icon=dev.fenriz.Maintenance
+Categories=System;PackageManager;GTK;
+Keywords=update;upgrade;pacman;AUR;flatpak;firmware;restart;
+StartupNotify=true
