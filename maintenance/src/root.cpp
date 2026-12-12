@@ -344,15 +344,7 @@ namespace fenriz::maintenance {
         g_object_unref(child_);
     }
 
-    std::vector<std::string> RootSession::pkexec() {
-        g_autofree char* self = g_file_read_link("/proc/self/exe", nullptr);
-        if (!self)
-            throw std::runtime_error("Could not find this program");
-        // What the kernel appends once an update has replaced the program. Its successor is at the same path.
-        if (g_str_has_suffix(self, " (deleted)"))
-            self[strlen(self) - strlen(" (deleted)")] = '\0';
-        return {"pkexec", self, "--root"};
-    }
+    std::vector<std::string> RootSession::pkexec() { return {"pkexec", own_path(), "--root"}; }
 
     void RootSession::start() {
         std::vector<const char*> argv;

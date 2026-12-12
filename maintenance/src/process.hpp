@@ -38,4 +38,7 @@ namespace fenriz::maintenance {
                     const std::function<void(const std::string&)>& on_line,
                     GCancellable* token = nullptr);
 
+    // The path of this program, to start it again. Still right after an update has replaced the file.
+    std::string own_path();
+
 } // namespace fenriz::maintenance

@@ -61,20 +61,20 @@ namespace fenriz::maintenance {
 
         // In a session of its own, so that it outlives the bar.
         void open_window() {
-            g_autofree char* self = g_file_read_link("/proc/self/exe", nullptr);
-            char* argv[] = {self, nullptr};
+            std::string self = own_path();
+            char* argv[] = {self.data(), nullptr};
             GError* err = nullptr;
-            if (!self || !g_spawn_async(
-                             nullptr,
-                             argv,
-                             nullptr,
-                             static_cast<GSpawnFlags>(G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL),
-                             [](gpointer) { setsid(); },
-                             nullptr,
-                             nullptr,
-                             &err)) {
-                g_warning("could not open the window: %s", err ? err->message : "no path");
-                g_clear_error(&err);
+            if (!g_spawn_async(
+                    nullptr,
+                    argv,
+                    nullptr,
+                    static_cast<GSpawnFlags>(G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL),
+                    [](gpointer) { setsid(); },
+                    nullptr,
+                    nullptr,
+                    &err)) {
+                g_warning("could not open the window: %s", err->message);
+                g_error_free(err);
             }
         }
 

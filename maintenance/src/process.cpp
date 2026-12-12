@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
+#include <string_view>
 
 namespace fenriz::maintenance {
 
@@ -69,6 +70,15 @@ namespace fenriz::maintenance {
             g_cancellable_disconnect(token, handler);
         g_subprocess_wait(child, nullptr, nullptr);
         return g_subprocess_get_if_exited(child) ? g_subprocess_get_exit_status(child) : -1;
+    }
+
+    std::string own_path() {
+        g_autofree char* link = g_file_read_link("/proc/self/exe", nullptr);
+        std::string path = link ? link : "fenriz-maintenance";
+        constexpr std::string_view GONE = " (deleted)"; // what the kernel adds once the file is replaced
+        if (path.ends_with(GONE))
+            path.resize(path.size() - GONE.size());
+        return path;
     }
 
 } // namespace fenriz::maintenance
