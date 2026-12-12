@@ -23,6 +23,7 @@ reinstall: release
 	$(MAKE) -C bar release
 	sudo $(MAKE) -C bar install
 	sudo $(MAKE) -C bar install-plugins
+	sudo $(MAKE) -C maintenance install
 
 package: release
 	cd build/release && cpack
