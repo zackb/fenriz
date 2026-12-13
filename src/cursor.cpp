@@ -97,6 +97,15 @@ namespace fenriz::cursor {
                 setenv("XCURSOR_THEME", theme.c_str(), 1);
             setenv("XCURSOR_SIZE", std::to_string(size).c_str(), 1);
             wlr_log(WLR_INFO, "fenriz: cursor theme '%s' at %dpx", theme.empty() ? "default" : theme.c_str(), size);
+
+            // X11 clients that set no cursor of their own inherit this one.
+            if (c->server->xwayland && wlr_xcursor_manager_load(c->mgr, 1)) {
+                if (wlr_xcursor* x = wlr_xcursor_manager_get_xcursor(c->mgr, "default", 1)) {
+                    wlr_xcursor_image* img = x->images[0];
+                    wlr_xwayland_set_cursor(
+                        c->server->xwayland, wlr_xcursor_image_get_buffer(img), img->hotspot_x, img->hotspot_y);
+                }
+            }
         }
 
         // Surface under (lx,ly) via the scene graph, honoring z-order. While locked, only
