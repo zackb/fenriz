@@ -18,6 +18,9 @@
 #include "wlr.hpp"
 #include "workspace_protocol.hpp"
 
+#include <xf86drm.h>
+#include <xf86drmMode.h>
+
 namespace fenriz::output {
 
     namespace {
@@ -342,7 +345,36 @@ namespace fenriz::output {
             refresh(server);
         }
 
+        // Turn off every CRTC after a VT switch. wlroots keeps its old connector/CRTC pairs across the switch, and
+        // the kernel rejects committing one onto a CRTC that the console gave to another connector.
+        // ponytail: primary GPU only; walk every DRM backend if multi-GPU needs it
+        void reset_stale_kms(Server& server) {
+            if (!server.kms_stale || !server.session || !server.session->active)
+                return;
+            server.kms_stale = false;
+
+            const int fd = wlr_backend_get_drm_fd(server.backend);
+            drmModeRes* res = fd >= 0 ? drmModeGetResources(fd) : nullptr;
+            if (!res) {
+                wlr_log(WLR_ERROR, "fenriz: cannot read DRM resources to reset CRTCs");
+                return;
+            }
+            for (int i = 0; i < res->count_crtcs; i++)
+                if (drmModeSetCrtc(fd, res->crtcs[i], 0, 0, 0, nullptr, 0, nullptr) != 0)
+                    wlr_log_errno(WLR_ERROR, "fenriz: failed to reset CRTC %u", res->crtcs[i]);
+            drmModeFreeResources(res);
+        }
+
+        // The DRM backend re-announces its outputs on resume before this listener runs, so mark on the way out.
+        void on_session_active(wl_listener* listener, void* data) {
+            SignalListener* sl = wl_container_of(listener, sl, listener);
+            (void)data;
+            if (!sl->server->session->active)
+                sl->server->kms_stale = true;
+        }
+
         void handle_new_output(Server& server, wlr_output* out) {
+            reset_stale_kms(server);
             wlr_output_init_render(out, server.allocator, server.renderer);
 
             Output* output = new Output{};
@@ -612,6 +644,8 @@ namespace fenriz::output {
 
     void register_handlers(Server& server) {
         add_listener(server, server.l_new_output, server.backend->events.new_output, on_new_output);
+        if (server.session) // null when nested or headless
+            add_listener(server, server.l_session_active, server.session->events.active, on_session_active);
 
         // wlr-output-management: kanshi / wlr-randr / nwg-displays drive mode, scale and position at runtime
         server.output_manager = wlr_output_manager_v1_create(server.display);

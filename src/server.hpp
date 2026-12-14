@@ -169,6 +169,7 @@ namespace fenriz {
         wl_display* display = nullptr;
         wlr_backend* backend = nullptr;
         wlr_session* session = nullptr;
+        bool kms_stale = false; // another DRM master may have reprogrammed the CRTCs since we last lit them
         wlr_compositor* compositor = nullptr; // stored: wlr_xwayland_create needs it
         wlr_xwayland* xwayland = nullptr;     // null if XWayland failed to start
         wlr_renderer* renderer = nullptr;
@@ -242,6 +243,7 @@ namespace fenriz {
         SignalListener l_keyboard_focus_change;
         SignalListener l_output_apply;
         SignalListener l_output_test;
+        SignalListener l_session_active;
     };
 
 } // namespace fenriz

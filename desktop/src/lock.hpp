@@ -31,6 +31,7 @@ namespace fenriz::desktop {
     private:
         // One per monitor
         struct Surface {
+            GtkWidget* window = nullptr;
             GtkWidget* clock = nullptr;
             GtkWidget* date = nullptr;
             GtkWidget* entry = nullptr;
@@ -50,6 +51,7 @@ namespace fenriz::desktop {
         static void on_locked(GtkSessionLockInstance* self, gpointer data);
         static void on_failed(GtkSessionLockInstance* self, gpointer data);
         static void on_unlocked(GtkSessionLockInstance* self, gpointer data);
+        static void on_window_destroy(GtkWidget* window, gpointer data);
         static void on_entry_activate(GtkWidget* entry, gpointer data);
         static void on_entry_changed(GtkEditable* entry, gpointer data);
         static gboolean on_tick(gpointer data);
