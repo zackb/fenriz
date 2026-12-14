@@ -282,6 +282,7 @@ namespace fenriz::desktop {
         gtk_widget_set_vexpand(column, TRUE);
 
         Surface s;
+        s.window = GTK_WIDGET(window);
         s.clock = gtk_label_new("");
         gtk_widget_add_css_class(s.clock, "lock-clock");
         gtk_box_append(GTK_BOX(column), s.clock);
@@ -323,9 +324,15 @@ namespace fenriz::desktop {
         g_signal_connect(motion, "motion", G_CALLBACK(on_motion), this);
         gtk_widget_add_controller(GTK_WIDGET(window), motion);
 
+        g_signal_connect(window, "destroy", G_CALLBACK(on_window_destroy), this);
         surfaces_.push_back(s);
         gtk_session_lock_instance_assign_window_to_monitor(instance_, window, monitor);
         tick();
+    }
+
+    // The library destroys a monitor's window when that monitor goes away, even while locked.
+    void Lock::on_window_destroy(GtkWidget* window, gpointer data) {
+        std::erase_if(static_cast<Lock*>(data)->surfaces_, [window](const Surface& s) { return s.window == window; });
     }
 
     void Lock::on_entry_activate(GtkWidget* entry, gpointer data) { static_cast<Lock*>(data)->submit(entry); }
