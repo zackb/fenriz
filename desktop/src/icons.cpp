@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 
+#include "blur.hpp"
 #include "config.hpp"
 #include "spawn.hpp"
 
@@ -166,6 +167,25 @@ namespace fenriz::desktop {
             return pin_state(entry);
         }
 
+        bool remove(const std::string& path) {
+            if (links_to_application(path)) {
+                std::error_code ec;
+                fs::remove(path, ec);
+                if (ec)
+                    g_warning("icons: %s: %s", path.c_str(), ec.message().c_str());
+                return !ec;
+            }
+            GFile* file = g_file_new_for_path(path.c_str());
+            GError* err = nullptr;
+            const bool ok = g_file_trash(file, nullptr, &err);
+            if (!ok) {
+                g_warning("icons: %s", err->message);
+                g_error_free(err);
+            }
+            g_object_unref(file);
+            return ok;
+        }
+
     } // namespace icons
 
     Icons::Icons() : positions_(icons::load_positions()) {
@@ -183,6 +203,26 @@ namespace fenriz::desktop {
         g_signal_connect(drag, "drag-update", G_CALLBACK(on_drag_update), this);
         g_signal_connect(drag, "drag-end", G_CALLBACK(on_drag_end), this);
         gtk_widget_add_controller(fixed_, GTK_EVENT_CONTROLLER(drag));
+
+        GtkGesture* right_click = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right_click), GDK_BUTTON_SECONDARY);
+        g_signal_connect(right_click, "pressed", G_CALLBACK(on_right_click), this);
+        gtk_widget_add_controller(fixed_, GTK_EVENT_CONTROLLER(right_click));
+
+        GSimpleAction* remove = g_simple_action_new("remove", nullptr);
+        g_signal_connect(remove, "activate", G_CALLBACK(on_remove), this);
+        GSimpleActionGroup* actions = g_simple_action_group_new();
+        g_action_map_add_action(G_ACTION_MAP(actions), G_ACTION(remove));
+        gtk_widget_insert_action_group(fixed_, "icon", G_ACTION_GROUP(actions));
+        g_object_unref(remove);
+        g_object_unref(actions);
+
+        menu_ = gtk_popover_menu_new_from_model(nullptr);
+        gtk_widget_set_parent(menu_, fixed_);
+        gtk_popover_set_has_arrow(GTK_POPOVER(menu_), FALSE);
+        gtk_popover_set_position(GTK_POPOVER(menu_), GTK_POS_RIGHT);
+        gtk_widget_set_valign(menu_, GTK_ALIGN_START);
+        blur::attach(GTK_NATIVE(menu_));
 
         const std::string path = icons::desktop_dir();
         if (path.empty())
@@ -208,6 +248,7 @@ namespace fenriz::desktop {
             g_object_unref(dir_monitor_);
         }
         clear();
+        gtk_widget_unparent(menu_);
         g_clear_object(&dir_);
         g_object_unref(fixed_);
     }
@@ -222,6 +263,7 @@ namespace fenriz::desktop {
         }
         pressed_ = nullptr;
         dragging_ = false;
+        gtk_popover_popdown(GTK_POPOVER(menu_));
         overlay_ = overlay;
         if (!monitor)
             return;
@@ -411,6 +453,29 @@ namespace fenriz::desktop {
     }
 
     void Icons::on_geometry(GObject*, GParamSpec*, gpointer data) { static_cast<Icons*>(data)->layout(); }
+
+    void Icons::on_right_click(GtkGestureClick* gesture, int, double x, double y, gpointer data) {
+        auto* self = static_cast<Icons*>(data);
+        const Item* item = self->item_at(x, y);
+        if (!item)
+            return; // the desktop menu's
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+        self->menu_target_ = fs::path(icons::desktop_dir()) / item->name;
+
+        GMenu* model = g_menu_new();
+        g_menu_append(
+            model, links_to_application(self->menu_target_) ? "Remove from Desktop" : "Move to Trash", "icon.remove");
+        gtk_popover_menu_set_menu_model(GTK_POPOVER_MENU(self->menu_), G_MENU_MODEL(model));
+        g_object_unref(model);
+
+        const GdkRectangle at = {static_cast<int>(x), static_cast<int>(y), 1, 1};
+        gtk_popover_set_pointing_to(GTK_POPOVER(self->menu_), &at);
+        gtk_popover_popup(GTK_POPOVER(self->menu_));
+    }
+
+    void Icons::on_remove(GSimpleAction*, GVariant*, gpointer data) {
+        icons::remove(static_cast<Icons*>(data)->menu_target_);
+    }
 
     void Icons::on_released(GtkGestureClick*, int n_press, double x, double y, gpointer data) {
         auto* self = static_cast<Icons*>(data);

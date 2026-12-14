@@ -44,6 +44,9 @@ namespace fenriz::desktop {
         // Add or remove that link, leaving anything that is not ours alone. Returns the resulting state.
         Pin toggle_pin(const std::string& entry);
 
+        // Take a file off the desktop: a link to an application is deleted, anything else goes to the trash.
+        bool remove(const std::string& path);
+
     } // namespace icons
 
     // The contents of the XDG desktop directory, drawn over one monitor's wallpaper.
@@ -76,6 +79,8 @@ namespace fenriz::desktop {
         static void on_dir_changed(GFileMonitor* m, GFile* file, GFile* other, GFileMonitorEvent event, gpointer data);
         static gboolean on_rebuild(gpointer data);
         static void on_geometry(GObject* monitor, GParamSpec* pspec, gpointer data);
+        static void on_right_click(GtkGestureClick* gesture, int n_press, double x, double y, gpointer data);
+        static void on_remove(GSimpleAction* action, GVariant* parameter, gpointer data);
         static void on_released(GtkGestureClick* gesture, int n_press, double x, double y, gpointer data);
         static void on_drag_begin(GtkGestureDrag* gesture, double x, double y, gpointer data);
         static void on_drag_update(GtkGestureDrag* gesture, double dx, double dy, gpointer data);
@@ -84,6 +89,8 @@ namespace fenriz::desktop {
         GFile* dir_ = nullptr; // owned; null when there is no desktop directory to show
         GFileMonitor* dir_monitor_ = nullptr;
         GtkWidget* fixed_ = nullptr; // owned, so it outlives the surface it sits on
+        GtkWidget* menu_ = nullptr;  // child of fixed_
+        std::string menu_target_;    // the file menu_ was opened on; a name, since a rebuild replaces items_
         GtkOverlay* overlay_ = nullptr;
         GdkMonitor* monitor_ = nullptr; // owned
         gulong geometry_handler_ = 0;

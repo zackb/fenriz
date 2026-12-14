@@ -97,6 +97,16 @@ int main() {
     assert(pin_state(apps / "flatpak.desktop") == Pin::Pinned);
     assert(toggle_pin(apps / "flatpak.desktop") == Pin::None);
 
+    // Removing drops an application link but keeps any other file recoverable.
+    assert(toggle_pin(user_app) == Pin::Pinned);
+    assert(fenriz::desktop::icons::remove(desktop / "user.desktop"));
+    assert(pin_state(user_app) == Pin::None && fs::exists(user_app));
+    std::ofstream(desktop / "notes.txt") << "keep me";
+    assert(fenriz::desktop::icons::remove(desktop / "notes.txt"));
+    assert(!fs::exists(desktop / "notes.txt"));
+    assert(fs::file_size(dir / "data/Trash/files/notes.txt") == 7);
+    assert(!fenriz::desktop::icons::remove(desktop / "missing.txt"));
+
     // Files and links that are not ours stay.
     std::ofstream(desktop / "user.desktop") << "mine";
     assert(toggle_pin(user_app) == Pin::Taken);

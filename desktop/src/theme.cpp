@@ -167,6 +167,10 @@ window.fenriz-notify { background: transparent; }
   background-color: @fenriz_fill_popover;
 }
 
+/* From the text colour, which may come from the wallpaper, so a light theme's highlight cannot hide it. */
+.fenriz-background popover.menu modelbutton:hover,
+.fenriz-background popover.menu modelbutton:selected { background-color: alpha(currentColor, 0.15); }
+
 window.fenriz-shell { background: transparent; }
 
 .fenriz-launcher, .fenriz-wallpaper, .fenriz-polkit, .fenriz-notify-history, .fenriz-cleaning {

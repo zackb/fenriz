@@ -138,9 +138,11 @@ target_include_directories(desktop_wallpaper_test PRIVATE ${CMAKE_CURRENT_SOURCE
 target_link_libraries(desktop_wallpaper_test PRIVATE PkgConfig::GTK4)
 target_compile_options(desktop_wallpaper_test PRIVATE -UNDEBUG)
 
-add_executable(desktop_icons_test src/icons.cpp src/spawn.cpp src/config.cpp src/test_icons.cpp)
-target_include_directories(desktop_icons_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(desktop_icons_test PRIVATE PkgConfig::GTK4 PkgConfig::GIO_UNIX)
+add_executable(desktop_icons_test src/icons.cpp src/spawn.cpp src/config.cpp src/blur.cpp src/test_icons.cpp
+               ${CMAKE_CURRENT_BINARY_DIR}/ext-background-effect-v1-protocol.c
+               ${CMAKE_CURRENT_BINARY_DIR}/ext-background-effect-v1-client-protocol.h)
+target_include_directories(desktop_icons_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(desktop_icons_test PRIVATE PkgConfig::GTK4 PkgConfig::GIO_UNIX PkgConfig::WAYLAND)
 target_compile_options(desktop_icons_test PRIVATE -UNDEBUG)
 
 add_executable(desktop_brightness_test src/brightness.cpp src/test_brightness.cpp)
