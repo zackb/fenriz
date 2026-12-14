@@ -147,6 +147,20 @@ window.fenriz-notify { background: transparent; }
 }
 .fenriz-notify-history list > row:hover .history-dismiss { opacity: 1; }
 
+.fenriz-launcher .launcher-pin {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 12px;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+.fenriz-launcher list > row:hover .launcher-pin,
+.fenriz-launcher list > row:selected .launcher-pin { opacity: 0.5; }
+.fenriz-launcher list > row .launcher-pin.pinned { opacity: 1; }
+.fenriz-launcher list > row .launcher-pin:hover { background-image: none; background-color: alpha(currentColor, 0.2); }
+.fenriz-launcher list > row .launcher-pin.taken { opacity: 0.3; }
+
 .fenriz-background popover.menu > contents {
   min-width: 200px;
   border-radius: 12px;

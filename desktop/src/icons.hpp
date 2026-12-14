@@ -30,8 +30,19 @@ namespace fenriz::desktop {
         // The first grid cell, top to bottom then left to right, that overlaps nothing in `taken`.
         Pos first_free(const std::vector<Pos>& taken, int width, int height);
 
-        // Whether a desktop entry may launch: executable or owned by root, following symlinks.
+        // The XDG desktop directory, or "" when xdg-user-dirs has it disabled.
+        std::string desktop_dir();
+
+        // Whether a desktop entry may launch: executable, owned by root, or a link straight into an XDG
+        // applications directory.
         bool trusted(const std::string& path);
+
+        // Whether the desktop holds a link to an application's entry. Taken: another file has its name.
+        enum class Pin { None, Pinned, Taken };
+        Pin pin_state(const std::string& entry);
+
+        // Add or remove that link, leaving anything that is not ours alone. Returns the resulting state.
+        Pin toggle_pin(const std::string& entry);
 
     } // namespace icons
 

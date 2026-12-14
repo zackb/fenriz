@@ -14,6 +14,9 @@ int main() {
     char tmpl[] = "/tmp/fenriz-icons-XXXXXX";
     const fs::path dir = g_mkdtemp(tmpl);
     g_setenv("XDG_STATE_HOME", dir.c_str(), TRUE);
+    g_setenv("HOME", (dir / "home").c_str(), TRUE);
+    g_setenv("XDG_CONFIG_HOME", (dir / "config").c_str(), TRUE); // no user-dirs.dirs, so ~/Desktop
+    g_setenv("XDG_DATA_HOME", (dir / "data").c_str(), TRUE);
 
     // Placement: down the first column, then the next, skipping anything overlapping.
     const Pos a = first_free({}, 1000, 400);
@@ -67,6 +70,49 @@ int main() {
     assert(trusted("/etc/passwd")); // root-owned, not executable
     assert(!trusted(dir));          // a directory named *.desktop
     assert(!trusted(dir / "missing.desktop"));
+
+    // Links into an applications directory launch even when the entry itself would not.
+    const fs::path apps = dir / "data/applications", desktop = dir / "home/Desktop";
+    fs::create_directories(apps / "sub");
+    const fs::path user_app = apps / "user.desktop";
+    std::ofstream(user_app) << "[Desktop Entry]\n";
+    std::ofstream(dir / "data/evil.desktop") << "[Desktop Entry]\n";
+    std::ofstream(dir / "exported.desktop") << "[Desktop Entry]\n";
+    fs::create_symlink(dir / "exported.desktop", apps / "flatpak.desktop");
+
+    assert(desktop_dir() == desktop);
+    assert(!fs::exists(desktop));
+    assert(pin_state(user_app) == Pin::None);
+    assert(toggle_pin(user_app) == Pin::Pinned); // creates the directory
+    assert(fs::is_symlink(desktop / "user.desktop"));
+    assert(trusted(desktop / "user.desktop"));
+    assert(toggle_pin(apps / "flatpak.desktop") == Pin::Pinned);
+    assert(trusted(desktop / "flatpak.desktop"));
+    assert(toggle_pin(user_app) == Pin::None);
+    assert(!fs::exists(fs::symlink_status(desktop / "user.desktop")));
+    assert(fs::exists(user_app));
+
+    // A pin whose application is gone can still be removed.
+    fs::remove(apps / "flatpak.desktop");
+    assert(pin_state(apps / "flatpak.desktop") == Pin::Pinned);
+    assert(toggle_pin(apps / "flatpak.desktop") == Pin::None);
+
+    // Files and links that are not ours stay.
+    std::ofstream(desktop / "user.desktop") << "mine";
+    assert(toggle_pin(user_app) == Pin::Taken);
+    assert(fs::is_regular_file(desktop / "user.desktop"));
+    fs::remove(desktop / "user.desktop");
+    fs::create_symlink(apps / "sub/user.desktop", desktop / "user.desktop");
+    assert(toggle_pin(user_app) == Pin::Taken);
+    assert(fs::is_symlink(desktop / "user.desktop"));
+
+    if (geteuid() != 0) {
+        assert(!trusted(user_app));
+        fs::create_symlink(dir / "data/evil.desktop", desktop / "outside.desktop");
+        assert(!trusted(desktop / "outside.desktop"));
+        fs::create_symlink(apps / "../evil.desktop", desktop / "dots.desktop");
+        assert(!trusted(desktop / "dots.desktop"));
+    }
 
     fs::remove_all(dir);
     std::puts("icons: ok");

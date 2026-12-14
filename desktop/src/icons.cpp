@@ -20,6 +20,37 @@ namespace fenriz::desktop {
         constexpr int CELL_HEIGHT = ITEM_HEIGHT + 8;
         constexpr icons::Pos ORIGIN = {16, 48};
         constexpr guint REBUILD_DELAY_MS = 200;
+
+        namespace fs = std::filesystem;
+
+        // What a symlink itself names, made absolute but not resolved further. Empty if `path` is not a link.
+        fs::path link_target(const fs::path& path) {
+            std::error_code ec;
+            const fs::path target = fs::read_symlink(path, ec);
+            return ec ? fs::path() : (path.parent_path() / target).lexically_normal();
+        }
+
+        // Checks the immediate target, because Flatpak's entries are links that lead out of the directory.
+        bool links_to_application(const fs::path& path) {
+            const fs::path target = link_target(path);
+            if (target.empty())
+                return false;
+            auto inside = [&](const char* data_dir) {
+                const fs::path rel = target.lexically_relative(fs::path(data_dir).lexically_normal() / "applications");
+                return !rel.empty() && *rel.begin() != ".." && *rel.begin() != ".";
+            };
+            if (inside(g_get_user_data_dir()))
+                return true;
+            for (const char* const* dir = g_get_system_data_dirs(); *dir; dir++)
+                if (inside(*dir))
+                    return true;
+            return false;
+        }
+
+        fs::path pin_path(const std::string& entry) {
+            const std::string dir = icons::desktop_dir();
+            return dir.empty() || entry.empty() ? fs::path() : fs::path(dir) / fs::path(entry).filename();
+        }
     } // namespace
 
     namespace icons {
@@ -86,10 +117,53 @@ namespace fenriz::desktop {
             return ORIGIN; // the screen is full, so stack them where they can be dragged apart
         }
 
+        std::string desktop_dir() {
+            const char* path = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
+            if (!path)
+                return "";
+            // xdg-user-dirs points a disabled directory at $HOME.
+            GFile* dir = g_file_new_for_path(path);
+            GFile* home = g_file_new_for_path(g_get_home_dir());
+            const bool disabled = g_file_equal(dir, home);
+            g_object_unref(home);
+            g_object_unref(dir);
+            return disabled ? "" : path;
+        }
+
         bool trusted(const std::string& path) {
             struct stat st;
             return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
-                   (st.st_uid == 0 || access(path.c_str(), X_OK) == 0);
+                   (st.st_uid == 0 || access(path.c_str(), X_OK) == 0 || links_to_application(path));
+        }
+
+        Pin pin_state(const std::string& entry) {
+            const fs::path link = pin_path(entry);
+            std::error_code ec;
+            if (link.empty() || !fs::exists(fs::symlink_status(link, ec)))
+                return Pin::None;
+            return link_target(link) == fs::path(entry).lexically_normal() ? Pin::Pinned : Pin::Taken;
+        }
+
+        Pin toggle_pin(const std::string& entry) {
+            const fs::path link = pin_path(entry);
+            if (link.empty())
+                return Pin::None;
+            std::error_code ec;
+            switch (pin_state(entry)) {
+            case Pin::None:
+                fs::create_directories(link.parent_path(), ec);
+                if (!ec)
+                    fs::create_symlink(entry, link, ec);
+                break;
+            case Pin::Pinned:
+                fs::remove(link, ec);
+                break;
+            case Pin::Taken:
+                break;
+            }
+            if (ec)
+                g_warning("icons: %s: %s", link.c_str(), ec.message().c_str());
+            return pin_state(entry);
         }
 
     } // namespace icons
@@ -110,26 +184,17 @@ namespace fenriz::desktop {
         g_signal_connect(drag, "drag-end", G_CALLBACK(on_drag_end), this);
         gtk_widget_add_controller(fixed_, GTK_EVENT_CONTROLLER(drag));
 
-        const char* path = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
-        if (!path)
+        const std::string path = icons::desktop_dir();
+        if (path.empty())
             return;
-        // xdg-user-dirs points a disabled directory at $HOME.
-        GFile* dir = g_file_new_for_path(path);
-        GFile* home = g_file_new_for_path(g_get_home_dir());
-        const bool disabled = g_file_equal(dir, home);
-        g_object_unref(home);
-        if (disabled) {
-            g_object_unref(dir);
-            return;
-        }
-        dir_ = dir;
+        dir_ = g_file_new_for_path(path.c_str());
 
         GError* err = nullptr;
         dir_monitor_ = g_file_monitor_directory(dir_, G_FILE_MONITOR_WATCH_MOVES, nullptr, &err);
         if (dir_monitor_) {
             g_signal_connect(dir_monitor_, "changed", G_CALLBACK(on_dir_changed), this);
         } else {
-            g_warning("icons: cannot watch %s: %s", path, err->message);
+            g_warning("icons: cannot watch %s: %s", path.c_str(), err->message);
             g_error_free(err);
         }
     }
@@ -216,8 +281,11 @@ namespace fenriz::desktop {
             char* path = g_file_get_path(file);
             if (path && icons::trusted(path))
                 app = g_desktop_app_info_new_from_filename(path);
+            const bool uninstalled = path && !fs::exists(path) && links_to_application(path);
             g_free(path);
             g_object_unref(file);
+            if (uninstalled)
+                return;
         }
         GtkWidget* image = gtk_image_new();
         if (app) {

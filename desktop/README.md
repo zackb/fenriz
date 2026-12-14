@@ -96,12 +96,10 @@ The contents of `~/Desktop` (`XDG_DESKTOP_DIR`), in your icon theme, on one scre
 opens files and directories with their `mimeapps.list` default. Drag an icon to move it.
 
 A `.desktop` file launches if it is executable or owned by root, otherwise it is shown and
-opened as a plain file. To add an application, link it or mark a copy executable:
+opened as a plain file. Links to installed applications always launch.
 
-```sh
-ln -s /usr/share/applications/firefox.desktop ~/Desktop/
-chmod +x ~/Desktop/copied.desktop
-```
+To add an application, click its pin in the [launcher](#launcher), or press `Ctrl+D` on the selected
+row. Do it again to remove it. This only adds or removes a symlink in `~/Desktop`.
 
 `desktop_icons = off` turns the icons off.
 
