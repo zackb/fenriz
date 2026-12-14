@@ -7,79 +7,144 @@
 #include <polkitagent/polkitagent.h>
 #include <unistd.h>
 
+#include <utility>
+
 #include "blur.hpp"
 
 namespace {
 
     namespace blur = fenriz::desktop::blur;
 
-    // One in-flight authentication
+    // One in-flight authentication.
+    //
+    // PAM is serial: a stack with a fingerprint reader ahead of the password reads no password until the reader gives
+    // up. So a password submitted meanwhile goes to a second session for the same cookie, which finds the reader taken,
+    // skips it and asks for the password. It does not start any sooner: leaving a password prompt unanswered counts as
+    // a failed login, and a few of those lock the account.
     struct Request {
         GTask* task = nullptr;
-        PolkitAgentSession* session = nullptr;
+        PolkitIdentity* identity = nullptr;
+        gchar* cookie = nullptr;
+        PolkitAgentSession* sessions[2] = {};
+        PolkitAgentSession* asking = nullptr;  // whose prompt is shown and gets what is typed
+        PolkitAgentSession* waiting = nullptr; // has a prompt too, for when `asking` fails
         GtkWindow* window = nullptr;
         GtkWidget* entry = nullptr;
         GtkWidget* prompt = nullptr;
         GtkWidget* error = nullptr;
-        bool completed = false;
+        bool busy = false;      // the first session waits for something other than typing
+        bool submitted = false; // the entry holds an answer to send
     };
 
-    void request_finish(Request* req, bool authorized) {
-        if (req->completed)
+    enum class Outcome { Finished, Cancelled };
+
+    void drop_session(Request* req, PolkitAgentSession*& session) {
+        if (!session)
             return;
-        req->completed = true;
-        if (req->window) {
+        PolkitAgentSession* s = std::exchange(session, nullptr);
+        g_signal_handlers_disconnect_by_data(s, req);
+        polkit_agent_session_cancel(s);
+        g_object_unref(s);
+    }
+
+    void request_finish(Request* req, Outcome outcome) {
+        if (GCancellable* cancellable = g_task_get_cancellable(req->task))
+            g_signal_handlers_disconnect_by_data(cancellable, req);
+        for (PolkitAgentSession*& session : req->sessions)
+            drop_session(req, session);
+        if (req->window)
             gtk_window_destroy(req->window);
-            req->window = nullptr;
-        }
-        if (req->task) {
-            g_task_return_boolean(req->task, authorized);
-            g_clear_object(&req->task);
-        }
-        if (req->session) {
-            g_signal_handlers_disconnect_by_data(req->session, req);
-            g_clear_object(&req->session);
-        }
+        // FALSE without an error would leave polkitd, and the program asking, without a reply.
+        // TRUE grants nothing: polkitd goes by what the helper told it.
+        if (outcome == Outcome::Finished)
+            g_task_return_boolean(req->task, TRUE);
+        else
+            g_task_return_new_error(req->task, POLKIT_ERROR, POLKIT_ERROR_CANCELLED, "Authentication was dismissed");
+        g_object_unref(req->task);
+        g_clear_object(&req->identity);
+        g_free(req->cookie);
         delete req;
     }
 
-    // The session wants input.
-    void on_request(PolkitAgentSession*, const gchar* text, gboolean echo_on, gpointer data) {
-        auto* req = static_cast<Request*>(data);
-        if (!req->window)
+    void start_session(Request* req, PolkitAgentSession*& slot);
+
+    // Sends the typed answer once it is both submitted and asked for.
+    void respond(Request* req) {
+        if (!req->submitted)
             return;
-        gtk_label_set_text(GTK_LABEL(req->prompt), text ? text : "Password:");
+        if (!req->asking) {
+            if (req->busy && !req->sessions[1])
+                start_session(req, req->sessions[1]);
+            return;
+        }
+        req->submitted = false;
+        polkit_agent_session_response(req->asking, gtk_editable_get_text(GTK_EDITABLE(req->entry)));
         gtk_editable_set_text(GTK_EDITABLE(req->entry), "");
-        gtk_editable_set_editable(GTK_EDITABLE(req->entry), TRUE);
+    }
+
+    // The session wants input.
+    void on_request(PolkitAgentSession* session, const gchar* text, gboolean echo_on, gpointer data) {
+        auto* req = static_cast<Request*>(data);
+        if (req->asking && req->asking != session) {
+            req->waiting = session;
+            return;
+        }
+        req->asking = session;
+        gtk_label_set_text(GTK_LABEL(req->prompt), text ? text : "Password:");
         gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(req->entry), echo_on);
-        gtk_window_set_focus(req->window, req->entry);
+        if (req->submitted) {
+            respond(req);
+            return;
+        }
+        gtk_editable_set_editable(GTK_EDITABLE(req->entry), TRUE);
+        if (!(gtk_widget_get_state_flags(req->entry) &
+              GTK_STATE_FLAG_FOCUS_WITHIN)) // keeps what is being typed unselected
+            gtk_window_set_focus(req->window, req->entry);
     }
 
-    void on_show_error(PolkitAgentSession*, const gchar* text, gpointer data) {
+    void on_message(PolkitAgentSession*, const gchar* text, gpointer data) {
         auto* req = static_cast<Request*>(data);
-        if (req->error && text)
+        if (text)
             gtk_label_set_text(GTK_LABEL(req->error), text);
-    }
-
-    void on_show_info(PolkitAgentSession*, const gchar* text, gpointer data) {
-        auto* req = static_cast<Request*>(data);
-        if (req->error && text)
-            gtk_label_set_text(GTK_LABEL(req->error), text);
+        req->busy = true;
+        respond(req);
     }
 
     // The only place authorisation is decided, and polkitd decided it.
-    void on_completed(PolkitAgentSession*, gboolean gained_authorization, gpointer data) {
-        request_finish(static_cast<Request*>(data), gained_authorization);
+    void on_completed(PolkitAgentSession* session, gboolean gained_authorization, gpointer data) {
+        auto* req = static_cast<Request*>(data);
+        const int index = session == req->sessions[0] ? 0 : 1;
+        if (gained_authorization || !req->sessions[1 - index]) {
+            request_finish(req, Outcome::Finished);
+            return;
+        }
+        // The other one is still going. Ending it now would count as one more failed login, so try again beside it.
+        drop_session(req, req->sessions[index]);
+        if (req->waiting == session)
+            req->waiting = nullptr;
+        if (req->asking == session)
+            req->asking = std::exchange(req->waiting, nullptr);
+        req->submitted = false;
+        gtk_label_set_text(GTK_LABEL(req->error), "That did not work. Try again.");
+        gtk_editable_set_editable(GTK_EDITABLE(req->entry), TRUE);
+    }
+
+    void start_session(Request* req, PolkitAgentSession*& slot) {
+        slot = polkit_agent_session_new(req->identity, req->cookie);
+        g_signal_connect(slot, "request", G_CALLBACK(on_request), req);
+        g_signal_connect(slot, "show-error", G_CALLBACK(on_message), req);
+        g_signal_connect(slot, "show-info", G_CALLBACK(on_message), req);
+        g_signal_connect(slot, "completed", G_CALLBACK(on_completed), req);
+        polkit_agent_session_initiate(slot); // may complete, and free req, right away
     }
 
     void submit(Request* req) {
-        if (!req->session || !req->entry)
+        if (req->submitted || !gtk_editable_get_editable(GTK_EDITABLE(req->entry)))
             return;
-        const char* text = gtk_editable_get_text(GTK_EDITABLE(req->entry));
+        req->submitted = true;
         gtk_editable_set_editable(GTK_EDITABLE(req->entry), FALSE);
-        gtk_label_set_text(GTK_LABEL(req->error), "");
-        polkit_agent_session_response(req->session, text ? text : "");
-        gtk_editable_set_text(GTK_EDITABLE(req->entry), "");
+        gtk_label_set_text(GTK_LABEL(req->error), "Checking…");
+        respond(req);
     }
 
     void on_entry_activate(GtkWidget*, gpointer data) { submit(static_cast<Request*>(data)); }
@@ -87,12 +152,11 @@ namespace {
     void on_authenticate_clicked(GtkButton*, gpointer data) { submit(static_cast<Request*>(data)); }
 
     void on_cancel_clicked(GtkButton*, gpointer data) {
-        auto* req = static_cast<Request*>(data);
-        if (req->session)
-            polkit_agent_session_cancel(req->session); // ::completed follows with FALSE
-        else
-            request_finish(req, false);
+        request_finish(static_cast<Request*>(data), Outcome::Cancelled);
     }
+
+    // polkitd no longer needs an answer, such as when the program asking has quit.
+    void on_cancelled(GCancellable*, gpointer data) { request_finish(static_cast<Request*>(data), Outcome::Cancelled); }
 
     gboolean on_key(GtkEventControllerKey*, guint keyval, guint, GdkModifierType, gpointer data) {
         if (keyval != GDK_KEY_Escape)
@@ -204,18 +268,17 @@ static void initiate_authentication(PolkitAgentListener* listener,
     PolkitIdentity* identity = pick_identity(identities);
     if (!identity) {
         g_warning("polkit: no identity offered for this action");
-        request_finish(req, false);
+        request_finish(req, Outcome::Cancelled);
         return;
     }
 
     build_dialog(req, message);
 
-    req->session = polkit_agent_session_new(identity, cookie);
-    g_signal_connect(req->session, "request", G_CALLBACK(on_request), req);
-    g_signal_connect(req->session, "show-error", G_CALLBACK(on_show_error), req);
-    g_signal_connect(req->session, "show-info", G_CALLBACK(on_show_info), req);
-    g_signal_connect(req->session, "completed", G_CALLBACK(on_completed), req);
-    polkit_agent_session_initiate(req->session);
+    req->identity = POLKIT_IDENTITY(g_object_ref(identity));
+    req->cookie = g_strdup(cookie);
+    if (cancellable)
+        g_signal_connect(cancellable, "cancelled", G_CALLBACK(on_cancelled), req);
+    start_session(req, req->sessions[0]);
 }
 
 static gboolean initiate_authentication_finish(PolkitAgentListener*, GAsyncResult* res, GError** error) {
