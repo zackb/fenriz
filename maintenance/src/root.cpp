@@ -368,6 +368,7 @@ namespace fenriz::maintenance {
         if (!child_) {
             observer.progress(0, "Waiting for your password");
             start();
+            observer.stoppable(token); // the password prompt may never be answered
         }
         // Cancelling writes from the main thread, the rest from this one. Each is one write, which a pipe keeps whole
         // as long as it is short, and only the first can be long.
@@ -376,8 +377,13 @@ namespace fenriz::maintenance {
         write_all(in, message.line());
         const gulong handler = g_cancellable_connect(
             token,
-            G_CALLBACK(+[](GCancellable*, const int* fd) { write_all(*fd, Message("stop").line()); }),
-            &in,
+            G_CALLBACK(+[](GCancellable*, GSubprocess* child) {
+                write_all(g_unix_output_stream_get_fd(G_UNIX_OUTPUT_STREAM(g_subprocess_get_stdin_pipe(child))),
+                          Message("stop").line());
+                // pkexec reads nothing while it waits for the password. Once it runs as root this is refused.
+                g_subprocess_send_signal(child, SIGTERM);
+            }),
+            child_,
             nullptr);
 
         std::unique_ptr<Message> result;

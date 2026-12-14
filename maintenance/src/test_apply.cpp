@@ -1,7 +1,10 @@
 #include <cassert>
+#include <chrono>
 #include <stdexcept>
+#include <thread>
 
 #include "apply.hpp"
+#include "root.hpp"
 
 using namespace fenriz::maintenance;
 
@@ -17,6 +20,17 @@ namespace {
         void stoppable(GCancellable*) override {}
         void log(const std::string&) override {}
         int ask(const Question&) override { return answer; }
+    };
+
+    // Cancels a moment after it is offered the chance.
+    struct Impatient : Recorder {
+        std::jthread thread;
+        void stoppable(GCancellable* token) override {
+            thread = std::jthread([token] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                g_cancellable_cancel(token);
+            });
+        }
     };
 
 } // namespace
@@ -80,5 +94,20 @@ int main() {
             r);
         assert(waited[1].outcome == (works ? Result::Done : Result::Cancelled) && waited[1].error.empty() == works);
         assert(waited[2].outcome == Result::Done);
+    }
+
+    // A password prompt that nobody answers can be cancelled.
+    {
+        const auto start = std::chrono::steady_clock::now();
+        g_autoptr(GCancellable) token = g_cancellable_new();
+        RootSession root({"sleep", "10"});
+        Impatient observer;
+        bool was_stopped = false;
+        try {
+            root.open(observer, token);
+        } catch (const Stopped&) {
+            was_stopped = true;
+        }
+        assert(was_stopped && std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
     }
 }
