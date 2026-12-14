@@ -8,8 +8,8 @@
 
 namespace fenriz::desktop::spawn {
 
-    // Launch a desktop entry.
-    bool app(GAppInfo* info);
+    // Launch a desktop entry, opening `uri` with it if given.
+    bool app(GAppInfo* info, const char* uri = nullptr);
 
     // Run a shell command.
     bool command(const std::string& cmd);

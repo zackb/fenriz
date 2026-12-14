@@ -1,0 +1,394 @@
+#include "icons.hpp"
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+
+#include "config.hpp"
+#include "spawn.hpp"
+
+namespace fenriz::desktop {
+
+    namespace {
+        constexpr int ICON_SIZE = 48;
+        constexpr int ITEM_WIDTH = 96;
+        constexpr int ITEM_HEIGHT = 104;
+        constexpr int CELL_WIDTH = ITEM_WIDTH + 8;
+        constexpr int CELL_HEIGHT = ITEM_HEIGHT + 8;
+        constexpr icons::Pos ORIGIN = {16, 48};
+        constexpr guint REBUILD_DELAY_MS = 200;
+    } // namespace
+
+    namespace icons {
+
+        std::string positions_path() {
+            const std::string state = wallpaper_state_path();
+            return state.empty() ? "" : std::filesystem::path(state).parent_path() / "desktop-icons";
+        }
+
+        Positions load_positions() {
+            Positions out;
+            GKeyFile* kf = g_key_file_new();
+            if (g_key_file_load_from_file(kf, positions_path().c_str(), G_KEY_FILE_NONE, nullptr)) {
+                char** groups = g_key_file_get_groups(kf, nullptr);
+                for (char** g = groups; *g; g++) {
+                    char* name = g_uri_unescape_string(*g, nullptr);
+                    if (name && g_key_file_has_key(kf, *g, "x", nullptr) && g_key_file_has_key(kf, *g, "y", nullptr))
+                        out[name] = {g_key_file_get_integer(kf, *g, "x", nullptr),
+                                     g_key_file_get_integer(kf, *g, "y", nullptr)};
+                    g_free(name);
+                }
+                g_strfreev(groups);
+            }
+            g_key_file_free(kf);
+            return out;
+        }
+
+        void save_positions(const Positions& positions) {
+            const std::string file = positions_path();
+            if (file.empty())
+                return;
+            char* dir = g_path_get_dirname(file.c_str());
+            g_mkdir_with_parents(dir, 0700);
+            g_free(dir);
+
+            GKeyFile* kf = g_key_file_new();
+            for (const auto& [name, pos] : positions) {
+                // filenames may have brackets and newlines, group name may not.
+                char* group = g_uri_escape_string(name.c_str(), nullptr, FALSE);
+                g_key_file_set_integer(kf, group, "x", pos.x);
+                g_key_file_set_integer(kf, group, "y", pos.y);
+                g_free(group);
+            }
+            GError* err = nullptr;
+            if (!g_key_file_save_to_file(kf, file.c_str(), &err)) {
+                g_warning("icons: cannot save positions: %s", err->message);
+                g_error_free(err);
+            }
+            g_key_file_free(kf);
+        }
+
+        Pos clamp(Pos pos, int width, int height) {
+            return {std::clamp(pos.x, 0, std::max(0, width - ITEM_WIDTH)),
+                    std::clamp(pos.y, 0, std::max(0, height - ITEM_HEIGHT))};
+        }
+
+        Pos first_free(const std::vector<Pos>& taken, int width, int height) {
+            for (int x = ORIGIN.x; x + ITEM_WIDTH <= width; x += CELL_WIDTH)
+                for (int y = ORIGIN.y; y + ITEM_HEIGHT <= height; y += CELL_HEIGHT)
+                    if (std::none_of(taken.begin(), taken.end(), [&](const Pos& t) {
+                            return std::abs(t.x - x) < ITEM_WIDTH && std::abs(t.y - y) < ITEM_HEIGHT;
+                        }))
+                        return {x, y};
+            return ORIGIN; // the screen is full, so stack them where they can be dragged apart
+        }
+
+        bool trusted(const std::string& path) {
+            struct stat st;
+            return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+                   (st.st_uid == 0 || access(path.c_str(), X_OK) == 0);
+        }
+
+    } // namespace icons
+
+    Icons::Icons() : positions_(icons::load_positions()) {
+        fixed_ = gtk_fixed_new();
+        g_object_ref_sink(fixed_);
+
+        // Both gestures sit on the container, an icon that moves under its own gesture shifts the coordinates the
+        // gesture reports.
+        GtkGesture* click = gtk_gesture_click_new();
+        g_signal_connect(click, "released", G_CALLBACK(on_released), this);
+        gtk_widget_add_controller(fixed_, GTK_EVENT_CONTROLLER(click));
+
+        GtkGesture* drag = gtk_gesture_drag_new();
+        g_signal_connect(drag, "drag-begin", G_CALLBACK(on_drag_begin), this);
+        g_signal_connect(drag, "drag-update", G_CALLBACK(on_drag_update), this);
+        g_signal_connect(drag, "drag-end", G_CALLBACK(on_drag_end), this);
+        gtk_widget_add_controller(fixed_, GTK_EVENT_CONTROLLER(drag));
+
+        const char* path = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
+        if (!path)
+            return;
+        // xdg-user-dirs points a disabled directory at $HOME.
+        GFile* dir = g_file_new_for_path(path);
+        GFile* home = g_file_new_for_path(g_get_home_dir());
+        const bool disabled = g_file_equal(dir, home);
+        g_object_unref(home);
+        if (disabled) {
+            g_object_unref(dir);
+            return;
+        }
+        dir_ = dir;
+
+        GError* err = nullptr;
+        dir_monitor_ = g_file_monitor_directory(dir_, G_FILE_MONITOR_WATCH_MOVES, nullptr, &err);
+        if (dir_monitor_) {
+            g_signal_connect(dir_monitor_, "changed", G_CALLBACK(on_dir_changed), this);
+        } else {
+            g_warning("icons: cannot watch %s: %s", path, err->message);
+            g_error_free(err);
+        }
+    }
+
+    Icons::~Icons() {
+        attach(nullptr, nullptr);
+        if (rebuild_timer_)
+            g_source_remove(rebuild_timer_);
+        if (dir_monitor_) {
+            g_signal_handlers_disconnect_by_data(dir_monitor_, this);
+            g_object_unref(dir_monitor_);
+        }
+        clear();
+        g_clear_object(&dir_);
+        g_object_unref(fixed_);
+    }
+
+    void Icons::attach(GtkOverlay* overlay, GdkMonitor* monitor) {
+        if (overlay == overlay_ && monitor == monitor_)
+            return;
+        if (monitor_) {
+            gtk_overlay_remove_overlay(overlay_, fixed_);
+            g_signal_handler_disconnect(monitor_, geometry_handler_);
+            g_clear_object(&monitor_);
+        }
+        pressed_ = nullptr;
+        dragging_ = false;
+        overlay_ = overlay;
+        if (!monitor)
+            return;
+
+        monitor_ = GDK_MONITOR(g_object_ref(monitor));
+        geometry_handler_ = g_signal_connect(monitor_, "notify::geometry", G_CALLBACK(on_geometry), this);
+        gtk_overlay_add_overlay(overlay_, fixed_);
+        rebuild();
+    }
+
+    void Icons::clear() {
+        for (Item& item : items_) {
+            gtk_fixed_remove(GTK_FIXED(fixed_), item.widget);
+            g_clear_object(&item.app);
+        }
+        items_.clear();
+    }
+
+    void Icons::rebuild() {
+        clear();
+        if (!dir_)
+            return;
+
+        GError* err = nullptr;
+        GFileEnumerator* files = g_file_enumerate_children(
+            dir_,
+            G_FILE_ATTRIBUTE_STANDARD_NAME "," G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME "," G_FILE_ATTRIBUTE_STANDARD_ICON
+                                           "," G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN,
+            G_FILE_QUERY_INFO_NONE,
+            nullptr,
+            &err);
+        if (!files) {
+            if (!g_error_matches(err, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+                g_warning("icons: %s", err->message);
+            g_error_free(err);
+            return;
+        }
+        while (GFileInfo* info = g_file_enumerator_next_file(files, nullptr, nullptr)) {
+            if (!g_file_info_get_attribute_boolean(info, G_FILE_ATTRIBUTE_STANDARD_IS_HIDDEN))
+                add_item(info);
+            g_object_unref(info);
+        }
+        g_object_unref(files);
+
+        std::sort(items_.begin(), items_.end(), [](const Item& a, const Item& b) { return a.name < b.name; });
+        layout();
+    }
+
+    void Icons::add_item(GFileInfo* info) {
+        const std::string name = g_file_info_get_name(info);
+        const char* label_text = g_file_info_get_display_name(info);
+        GIcon* icon = g_file_info_get_icon(info);
+
+        GDesktopAppInfo* app = nullptr;
+        if (g_str_has_suffix(name.c_str(), ".desktop")) {
+            GFile* file = g_file_get_child(dir_, name.c_str());
+            char* path = g_file_get_path(file);
+            if (path && icons::trusted(path))
+                app = g_desktop_app_info_new_from_filename(path);
+            g_free(path);
+            g_object_unref(file);
+        }
+        GtkWidget* image = gtk_image_new();
+        if (app) {
+            label_text = g_app_info_get_display_name(G_APP_INFO(app));
+            icon = g_app_info_get_icon(G_APP_INFO(app));
+            GtkIconTheme* theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
+            if (icon && G_IS_THEMED_ICON(icon) && !gtk_icon_theme_has_gicon(theme, icon))
+                icon = nullptr;
+        }
+        if (icon)
+            gtk_image_set_from_gicon(GTK_IMAGE(image), icon);
+        else
+            gtk_image_set_from_icon_name(GTK_IMAGE(image), app ? "application-x-executable" : "text-x-generic");
+        gtk_image_set_pixel_size(GTK_IMAGE(image), ICON_SIZE);
+
+        GtkWidget* label = gtk_label_new(label_text);
+        gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+        gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+        gtk_label_set_lines(GTK_LABEL(label), 2);
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+        gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+        gtk_label_set_max_width_chars(GTK_LABEL(label), 11);
+        PangoAttrList* attrs = pango_attr_list_new();
+        pango_attr_list_insert(attrs, pango_attr_insert_hyphens_new(FALSE)); // a hyphen would read as part of the name
+        gtk_label_set_attributes(GTK_LABEL(label), attrs);
+        pango_attr_list_unref(attrs);
+
+        GtkWidget* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        gtk_widget_add_css_class(box, "desktop-icon");
+        gtk_widget_set_size_request(box, ITEM_WIDTH, -1);
+        gtk_box_append(GTK_BOX(box), image);
+        gtk_box_append(GTK_BOX(box), label);
+
+        gtk_fixed_put(GTK_FIXED(fixed_), box, 0, 0);
+        items_.push_back(Item{name, box, app, {}});
+    }
+
+    void Icons::layout() {
+        GdkRectangle screen;
+        gdk_monitor_get_geometry(monitor_, &screen);
+        if (screen.width <= 0 || screen.height <= 0)
+            return; // notify::geometry follows once the size is known
+
+        // Remembered icons claim their places first.
+        std::vector<icons::Pos> taken;
+        std::vector<Item*> unplaced;
+        for (Item& item : items_) {
+            auto it = positions_.find(item.name);
+            if (it == positions_.end()) {
+                unplaced.push_back(&item);
+                continue;
+            }
+            item.pos = icons::clamp(it->second, screen.width, screen.height);
+            taken.push_back(item.pos);
+        }
+        for (Item* item : unplaced) {
+            item->pos = icons::first_free(taken, screen.width, screen.height);
+            taken.push_back(item->pos);
+            positions_[item->name] = item->pos;
+        }
+        for (const Item& item : items_)
+            gtk_fixed_move(GTK_FIXED(fixed_), item.widget, item.pos.x, item.pos.y);
+        // editors save by rename, so a file can vanish for a moment
+        if (!unplaced.empty())
+            icons::save_positions(positions_);
+    }
+
+    void Icons::open(const Item& item) {
+        if (item.app) {
+            spawn::app(G_APP_INFO(item.app));
+            return;
+        }
+        GFile* file = g_file_get_child(dir_, item.name.c_str());
+        GError* err = nullptr;
+        GFileInfo* info =
+            g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE, G_FILE_QUERY_INFO_NONE, nullptr, &err);
+        if (info) {
+            const char* type = g_file_info_get_content_type(info);
+            if (GAppInfo* handler = type ? g_app_info_get_default_for_type(type, FALSE) : nullptr) {
+                char* uri = g_file_get_uri(file);
+                spawn::app(handler, uri);
+                g_free(uri);
+                g_object_unref(handler);
+            } else {
+                g_warning("icons: no application opens %s (%s)", item.name.c_str(), type ? type : "unknown type");
+            }
+            g_object_unref(info);
+        } else {
+            g_warning("icons: %s", err->message);
+            g_error_free(err);
+        }
+        g_object_unref(file);
+    }
+
+    Icons::Item* Icons::item_at(double x, double y) {
+        GtkWidget* hit = gtk_widget_pick(fixed_, x, y, GTK_PICK_DEFAULT);
+        while (hit && hit != fixed_ && gtk_widget_get_parent(hit) != fixed_)
+            hit = gtk_widget_get_parent(hit);
+        for (Item& item : items_)
+            if (item.widget == hit)
+                return &item;
+        return nullptr;
+    }
+
+    void Icons::on_dir_changed(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent event, gpointer data) {
+        // A file being written sends these continuously; CHANGES_DONE_HINT follows.
+        if (event == G_FILE_MONITOR_EVENT_CHANGED)
+            return;
+        auto* self = static_cast<Icons*>(data);
+        if (self->rebuild_timer_)
+            g_source_remove(self->rebuild_timer_);
+        self->rebuild_timer_ = g_timeout_add(REBUILD_DELAY_MS, on_rebuild, self);
+    }
+
+    gboolean Icons::on_rebuild(gpointer data) {
+        auto* self = static_cast<Icons*>(data);
+        if (self->pressed_)
+            return G_SOURCE_CONTINUE; // a rebuild would destroy the icon being held
+        self->rebuild_timer_ = 0;
+        if (self->monitor_)
+            self->rebuild();
+        return G_SOURCE_REMOVE;
+    }
+
+    void Icons::on_geometry(GObject*, GParamSpec*, gpointer data) { static_cast<Icons*>(data)->layout(); }
+
+    void Icons::on_released(GtkGestureClick*, int n_press, double x, double y, gpointer data) {
+        auto* self = static_cast<Icons*>(data);
+        if (n_press != 2 || self->dragging_)
+            return;
+        if (const Item* item = self->item_at(x, y))
+            self->open(*item);
+    }
+
+    void Icons::on_drag_begin(GtkGestureDrag*, double x, double y, gpointer data) {
+        auto* self = static_cast<Icons*>(data);
+        self->dragging_ = false;
+        self->pressed_ = self->item_at(x, y);
+        if (self->pressed_)
+            self->drag_start_ = self->pressed_->pos;
+    }
+
+    void Icons::on_drag_update(GtkGestureDrag* gesture, double dx, double dy, gpointer data) {
+        auto* self = static_cast<Icons*>(data);
+        Item* item = self->pressed_;
+        if (!item)
+            return;
+        if (!self->dragging_) {
+            if (!gtk_drag_check_threshold(self->fixed_, 0, 0, static_cast<int>(dx), static_cast<int>(dy)))
+                return;
+            self->dragging_ = true;
+            gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED); // cancels the click
+            gtk_widget_insert_before(item->widget, self->fixed_, nullptr);           // raise
+        }
+        GdkRectangle screen;
+        gdk_monitor_get_geometry(self->monitor_, &screen);
+        item->pos =
+            icons::clamp({self->drag_start_.x + static_cast<int>(dx), self->drag_start_.y + static_cast<int>(dy)},
+                         screen.width,
+                         screen.height);
+        gtk_fixed_move(GTK_FIXED(self->fixed_), item->widget, item->pos.x, item->pos.y);
+    }
+
+    void Icons::on_drag_end(GtkGestureDrag*, double, double, gpointer data) {
+        auto* self = static_cast<Icons*>(data);
+        if (self->pressed_ && self->dragging_) {
+            self->positions_[self->pressed_->name] = self->pressed_->pos;
+            icons::save_positions(self->positions_);
+        }
+        self->pressed_ = nullptr;
+        self->dragging_ = false;
+    }
+
+} // namespace fenriz::desktop

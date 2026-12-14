@@ -23,6 +23,11 @@ namespace fenriz::desktop::theme {
 
 .fenriz-background { background: transparent; }
 
+.desktop-icon { padding: 6px 4px; border-radius: 12px; }
+.desktop-icon:hover { background-color: alpha(white, 0.15); }
+/* Sits straight on the wallpaper, so it carries its own contrast. */
+.desktop-icon label { color: white; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
+
 .fenriz-field {
   --fenriz-fill: @view_bg_color;
   border: 2px solid transparent;

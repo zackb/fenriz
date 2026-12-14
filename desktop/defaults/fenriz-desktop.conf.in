@@ -55,6 +55,11 @@ wallpaper = @FENRIZ_DESKTOP_DATADIR@/wallpaper.png
 # `off` removes it and drops its entry from the desktop menu.
 # launcher = on
 
+# --- Desktop icons ---------------------------------------------------------
+# Shows what is in ~/Desktop (XDG_DESKTOP_DIR) on one screen. Double click opens, drag moves.
+# A .desktop file launches only if it is executable (chmod +x) or owned by root.
+# desktop_icons = on
+
 # --- Notifications ---------------------------------------------------------
 # The org.freedesktop.Notifications daemon every app expects the session to provide.
 # notify-send and everything that uses it (low-battery) warning, no "screenshot saved", chat messages.

@@ -25,13 +25,14 @@ namespace fenriz::desktop::spawn {
 
     } // namespace
 
-    bool app(GAppInfo* info) {
+    bool app(GAppInfo* info, const char* uri) {
+        GList* uris = uri ? g_list_prepend(nullptr, const_cast<char*>(uri)) : nullptr;
         GError* err = nullptr;
         gboolean ok;
         if (G_IS_DESKTOP_APP_INFO(info)) {
             // launch_uris_as_manager is the only entry point that accepts a child setup.
             ok = g_desktop_app_info_launch_uris_as_manager(G_DESKTOP_APP_INFO(info),
-                                                           nullptr,
+                                                           uris,
                                                            nullptr,
                                                            G_SPAWN_SEARCH_PATH,
                                                            detach_child,
@@ -40,8 +41,9 @@ namespace fenriz::desktop::spawn {
                                                            nullptr,
                                                            &err);
         } else {
-            ok = g_app_info_launch(info, nullptr, nullptr, &err);
+            ok = g_app_info_launch_uris(info, uris, nullptr, &err);
         }
+        g_list_free(uris);
         if (!ok) {
             g_warning("spawn: %s: %s", g_app_info_get_display_name(info), err->message);
             g_error_free(err);

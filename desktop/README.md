@@ -14,7 +14,7 @@ This is beta. I use it as my daily driver and it works for me. I love it.
 
 ## Scope
 
-Wallpaper, launcher, desktop context menu, idle, lock screen, polkit agent, notifications with history, media keys (brightness, volume, mute, mic mute) with an OSD.
+Wallpaper, desktop icons, launcher, desktop context menu, idle, lock screen, polkit agent, notifications with history, media keys (brightness, volume, mute, mic mute) with an OSD.
 
 ### Non-goals
 
@@ -89,6 +89,21 @@ Power (Lock / Sleep / Log Out / Restart / Shut Down).
 Log Out uses `fenrizctl exit` under fenriz and falls back to
 `loginctl terminate-session` elsewhere.
 ```
+
+## Desktop icons
+
+The contents of `~/Desktop` (`XDG_DESKTOP_DIR`), in your icon theme, on one screen. Double click
+opens files and directories with their `mimeapps.list` default. Drag an icon to move it.
+
+A `.desktop` file launches if it is executable or owned by root, otherwise it is shown and
+opened as a plain file. To add an application, link it or mark a copy executable:
+
+```sh
+ln -s /usr/share/applications/firefox.desktop ~/Desktop/
+chmod +x ~/Desktop/copied.desktop
+```
+
+`desktop_icons = off` turns the icons off.
 
 ## Wallpaper picker
 

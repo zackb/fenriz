@@ -1,0 +1,74 @@
+#include <unistd.h>
+
+#include <cassert>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+
+#include "icons.hpp"
+
+using namespace fenriz::desktop::icons;
+namespace fs = std::filesystem;
+
+int main() {
+    char tmpl[] = "/tmp/fenriz-icons-XXXXXX";
+    const fs::path dir = g_mkdtemp(tmpl);
+    g_setenv("XDG_STATE_HOME", dir.c_str(), TRUE);
+
+    // Placement: down the first column, then the next, skipping anything overlapping.
+    const Pos a = first_free({}, 1000, 400);
+    const Pos b = first_free({a}, 1000, 400);
+    assert(b.x == a.x && b.y > a.y);
+    std::vector<Pos> taken;
+    for (int i = 0; i < 6; i++) {
+        const Pos p = first_free(taken, 1000, 400);
+        assert(clamp(p, 1000, 400) == p);
+        for (const Pos& t : taken)
+            assert(!(t == p));
+        taken.push_back(p);
+    }
+    assert(taken.back().x > a.x);
+    // An icon dropped off the grid still blocks the cell it covers.
+    assert(first_free({{a.x + 30, a.y + 30}}, 1000, 400).x != a.x ||
+           first_free({{a.x + 30, a.y + 30}}, 1000, 400).y != a.y);
+    // A full or tiny screen falls back instead of looping.
+    assert(first_free({a}, 120, 160) == a);
+    assert(first_free({}, 10, 10) == a);
+
+    assert((clamp({-5, -5}, 1000, 400) == Pos{0, 0}));
+    assert((clamp({50, 60}, 1000, 400) == Pos{50, 60}));
+    const Pos far = clamp({5000, 5000}, 1000, 400);
+    assert(far.x < 1000 && far.y < 400);
+    assert((clamp({5, 5}, 10, 10) == Pos{0, 0}));
+
+    // Round trip, including names a key file cannot hold as they are.
+    assert(load_positions().empty());
+    const Positions saved = {{"plain.txt", {1, 2}},
+                             {"we [ird]=x # y.txt", {3, 4}},
+                             {"café 日.md", {5, 6}},
+                             {"a\nb", {7, 8}},
+                             {"100%41", {9, 10}}};
+    save_positions(saved);
+    assert(load_positions() == saved);
+    std::ofstream(positions_path()) << "[half]\nx=1\n[ok]\nx=1\ny=2\n";
+    assert((load_positions() == Positions{{"ok", {1, 2}}}));
+
+    const fs::path entry = dir / "app.desktop", link = dir / "link.desktop";
+    std::ofstream(entry) << "[Desktop Entry]\n";
+    fs::create_symlink(entry, link);
+    fs::permissions(entry, fs::perms::owner_read | fs::perms::owner_write);
+    if (geteuid() != 0) {
+        assert(!trusted(entry));
+        assert(!trusted(link));
+    }
+    fs::permissions(entry, fs::perms::owner_exec, fs::perm_options::add);
+    assert(trusted(entry));
+    assert(trusted(link));
+    assert(trusted("/etc/passwd")); // root-owned, not executable
+    assert(!trusted(dir));          // a directory named *.desktop
+    assert(!trusted(dir / "missing.desktop"));
+
+    fs::remove_all(dir);
+    std::puts("icons: ok");
+    return 0;
+}

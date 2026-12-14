@@ -152,6 +152,8 @@ namespace fenriz::desktop {
                 cfg.dim_brightness = parse_int(value, cfg.dim_brightness, 1, 100);
             } else if (key == "launcher") {
                 cfg.launcher = parse_bool(value, cfg.launcher);
+            } else if (key == "desktop_icons") {
+                cfg.desktop_icons = parse_bool(value, cfg.desktop_icons);
             } else if (key == "notifications") {
                 cfg.notifications = parse_bool(value, cfg.notifications);
             } else if (key == "notify_timeout") {
