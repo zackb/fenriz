@@ -55,6 +55,24 @@ int main() {
     assert((snap({7, 9}, {a}, 120, 160) == Pos{7, 9})); // no cell left
     assert((snap({7, 9}, {}, 10, 10) == Pos{0, 0}));
 
+    // A group keeps its shape, stopping at the edges as one.
+    using Group = std::vector<Pos>;
+    const Group group = {{100, 50}, {300, 150}};
+    assert((move_group(group, {}, 10, 20, false, 1000, 400) == Group{{110, 70}, {310, 170}}));
+    assert((move_group(group, {}, -500, -500, false, 1000, 400) == Group{{0, 0}, {200, 100}}));
+    const Group corner = move_group(group, {}, 5000, 5000, false, 1000, 400);
+    assert(corner[1] == far && corner[1].x - corner[0].x == 200 && corner[1].y - corner[0].y == 100);
+    assert((move_group({{50, 60}}, {}, 5000, 5000, false, 1000, 400) == Group{far}));
+    assert((move_group({{0, 0}}, {}, 5, 5, false, 10, 10) == Group{{0, 0}})); // smaller than an icon
+    assert(move_group({}, {}, 5, 5, true, 1000, 400).empty());
+    // Snapped, no two share a cell and none lands on an icon outside the group.
+    const Group snapped = move_group({{20, 50}, {22, 52}, {24, 54}}, {a}, 0, 0, true, 1000, 400);
+    for (size_t i = 0; i < snapped.size(); i++) {
+        assert(snap(snapped[i], {}, 1000, 400) == snapped[i] && snapped[i] != a);
+        for (size_t j = 0; j < i; j++)
+            assert(snapped[i] != snapped[j]);
+    }
+
     // Round trip, including names a key file cannot hold as they are.
     assert(load_positions().empty());
     const Positions saved = {{"plain.txt", {1, 2}},

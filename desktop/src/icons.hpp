@@ -33,6 +33,11 @@ namespace fenriz::desktop {
         // The grid cell nearest `pos` that overlaps nothing in `taken`, or `pos` clamped when there is none.
         Pos snap(Pos pos, const std::vector<Pos>& taken, int width, int height);
 
+        // `from` moved by an offset shortened to keep the whole group on screen. With `snap`, each then takes its
+        // nearest grid cell clear of `others` and of the rest of the group.
+        std::vector<Pos> move_group(
+            const std::vector<Pos>& from, std::vector<Pos> others, int dx, int dy, bool snap, int width, int height);
+
         // The XDG desktop directory, or "" when xdg-user-dirs has it disabled.
         std::string desktop_dir();
 
@@ -70,6 +75,8 @@ namespace fenriz::desktop {
             GtkWidget* widget;
             GDesktopAppInfo* app; // owned; null unless this is a trusted desktop entry
             icons::Pos pos;
+            icons::Pos drag_from; // pos when the drag began
+            bool selected = false;
         };
 
         void rebuild();
@@ -78,7 +85,10 @@ namespace fenriz::desktop {
         void layout();
         void open(const Item& item);
         Item* item_at(double x, double y);
+        void select(Item& item, bool selected);
+        void select_only(const Item* only); // null selects nothing
         void drag_to(GtkGestureDrag* gesture, double dx, double dy);
+        void band_to(GtkGestureDrag* gesture, double dx, double dy);
 
         static void on_dir_changed(GFileMonitor* m, GFile* file, GFile* other, GFileMonitorEvent event, gpointer data);
         static gboolean on_rebuild(gpointer data);
@@ -94,6 +104,7 @@ namespace fenriz::desktop {
         GFileMonitor* dir_monitor_ = nullptr;
         GtkWidget* fixed_ = nullptr; // owned, so it outlives the surface it sits on
         GtkWidget* menu_ = nullptr;  // child of fixed_
+        GtkWidget* band_ = nullptr;  // child of fixed_; the selection rectangle, visible while it is drawn
         std::string menu_target_;    // the file menu_ was opened on; a name, since a rebuild replaces items_
         GtkOverlay* overlay_ = nullptr;
         GdkMonitor* monitor_ = nullptr; // owned
@@ -105,8 +116,7 @@ namespace fenriz::desktop {
 
         // Set from press to release. items_ must not change while it is.
         Item* pressed_ = nullptr;
-        bool dragging_ = false;
-        icons::Pos drag_start_;
+        bool dragging_ = false; // moving the selection, or drawing the rectangle when nothing is pressed_
     };
 
 } // namespace fenriz::desktop

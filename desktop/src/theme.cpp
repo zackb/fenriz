@@ -25,6 +25,12 @@ namespace fenriz::desktop::theme {
 
 .desktop-icon { padding: 6px 4px; border-radius: 12px; }
 .desktop-icon:hover { background-color: alpha(white, 0.15); }
+.desktop-icon.selected { background-color: alpha(@fenriz_accent, 0.35); }
+.desktop-selection {
+  border: 1px solid @fenriz_accent;
+  border-radius: 4px;
+  background-color: alpha(@fenriz_accent, 0.2);
+}
 /* Sits straight on the wallpaper, so it carries its own contrast. */
 .desktop-icon label { color: white; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
 

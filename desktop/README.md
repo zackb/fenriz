@@ -94,7 +94,8 @@ Log Out uses `fenrizctl exit` under fenriz and falls back to
 
 The contents of `~/Desktop` (`XDG_DESKTOP_DIR`), in your icon theme, on one screen. Double click
 opens files and directories with their `mimeapps.list` default. Drag an icon to move it,
-holding `Ctrl` to snap it to a grid.
+holding `Ctrl` to snap it to a grid. Drag over empty desktop to select several, then drag any of
+them to move them all.
 
 A `.desktop` file launches if it is executable or owned by root, otherwise it is shown and
 opened as a plain file. Links to installed applications always launch.

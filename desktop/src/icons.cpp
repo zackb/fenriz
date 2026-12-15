@@ -134,6 +134,27 @@ namespace fenriz::desktop {
             return best.value_or(clamp(pos, width, height));
         }
 
+        std::vector<Pos> move_group(
+            const std::vector<Pos>& from, std::vector<Pos> others, int dx, int dy, bool snap, int width, int height) {
+            if (from.empty())
+                return {};
+            const auto [left, right] = std::ranges::minmax(from, {}, &Pos::x);
+            const auto [top, bottom] = std::ranges::minmax(from, {}, &Pos::y);
+            dx = std::clamp(dx, -left.x, std::max(-left.x, width - ITEM_WIDTH - right.x));
+            dy = std::clamp(dy, -top.y, std::max(-top.y, height - ITEM_HEIGHT - bottom.y));
+
+            std::vector<Pos> out;
+            for (const Pos& p : from) {
+                Pos to = {p.x + dx, p.y + dy};
+                if (snap) {
+                    to = icons::snap(to, others, width, height);
+                    others.push_back(to);
+                }
+                out.push_back(to);
+            }
+            return out;
+        }
+
         std::string desktop_dir() {
             const char* path = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
             if (!path)
@@ -233,6 +254,12 @@ namespace fenriz::desktop {
         g_object_unref(remove);
         g_object_unref(actions);
 
+        band_ = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_add_css_class(band_, "desktop-selection");
+        gtk_widget_set_can_target(band_, FALSE);
+        gtk_widget_set_visible(band_, FALSE);
+        gtk_fixed_put(GTK_FIXED(fixed_), band_, 0, 0);
+
         menu_ = gtk_popover_menu_new_from_model(nullptr);
         gtk_widget_set_parent(menu_, fixed_);
         gtk_popover_set_has_arrow(GTK_POPOVER(menu_), FALSE);
@@ -279,6 +306,7 @@ namespace fenriz::desktop {
         }
         pressed_ = nullptr;
         dragging_ = false;
+        gtk_widget_set_visible(band_, FALSE);
         gtk_popover_popdown(GTK_POPOVER(menu_));
         overlay_ = overlay;
         if (!monitor)
@@ -378,7 +406,7 @@ namespace fenriz::desktop {
         gtk_box_append(GTK_BOX(box), label);
 
         gtk_fixed_put(GTK_FIXED(fixed_), box, 0, 0);
-        items_.push_back(Item{name, box, app, {}});
+        items_.push_back(Item{name, box, app, {}, {}});
     }
 
     void Icons::layout() {
@@ -448,21 +476,63 @@ namespace fenriz::desktop {
         return nullptr;
     }
 
-    // Put the held icon where the pointer has taken it, on the grid while Ctrl is down.
+    void Icons::select(Item& item, bool selected) {
+        item.selected = selected;
+        if (selected)
+            gtk_widget_add_css_class(item.widget, "selected");
+        else
+            gtk_widget_remove_css_class(item.widget, "selected");
+    }
+
+    void Icons::select_only(const Item* only) {
+        for (Item& item : items_)
+            select(item, &item == only);
+    }
+
+    // Move the selection with the pointer, on the grid while Ctrl is down.
     void Icons::drag_to(GtkGestureDrag* gesture, double dx, double dy) {
         GdkRectangle screen;
         gdk_monitor_get_geometry(monitor_, &screen);
-        icons::Pos pos = icons::clamp(
-            {drag_start_.x + static_cast<int>(dx), drag_start_.y + static_cast<int>(dy)}, screen.width, screen.height);
-        if (gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)) & GDK_CONTROL_MASK) {
-            std::vector<icons::Pos> taken;
-            for (const Item& item : items_)
-                if (&item != pressed_)
-                    taken.push_back(item.pos);
-            pos = icons::snap(pos, taken, screen.width, screen.height);
+        std::vector<Item*> group;
+        std::vector<icons::Pos> from, others;
+        for (Item& item : items_) {
+            if (item.selected) {
+                group.push_back(&item);
+                from.push_back(item.drag_from);
+            } else {
+                others.push_back(item.pos);
+            }
         }
-        pressed_->pos = pos;
-        gtk_fixed_move(GTK_FIXED(fixed_), pressed_->widget, pos.x, pos.y);
+        const bool snap =
+            gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)) & GDK_CONTROL_MASK;
+        const std::vector<icons::Pos> to = icons::move_group(
+            from, others, static_cast<int>(dx), static_cast<int>(dy), snap, screen.width, screen.height);
+        for (size_t i = 0; i < group.size(); i++) {
+            group[i]->pos = to[i];
+            gtk_fixed_move(GTK_FIXED(fixed_), group[i]->widget, to[i].x, to[i].y);
+        }
+    }
+
+    // Stretch the rectangle to the pointer and select what it touches.
+    void Icons::band_to(GtkGestureDrag* gesture, double dx, double dy) {
+        GdkRectangle screen;
+        gdk_monitor_get_geometry(monitor_, &screen);
+        double x, y;
+        gtk_gesture_drag_get_start_point(gesture, &x, &y);
+        const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
+        const int x1 = std::clamp(static_cast<int>(x + dx), 0, std::max(0, screen.width));
+        const int y1 = std::clamp(static_cast<int>(y + dy), 0, std::max(0, screen.height));
+        const GdkRectangle band = {
+            std::min(x0, x1), std::min(y0, y1), std::max(1, std::abs(x1 - x0)), std::max(1, std::abs(y1 - y0))};
+
+        gtk_fixed_move(GTK_FIXED(fixed_), band_, band.x, band.y);
+        gtk_widget_set_size_request(band_, band.width, band.height);
+        gtk_widget_set_visible(band_, TRUE);
+        for (Item& item : items_) {
+            const GdkRectangle box = {
+                item.pos.x, item.pos.y, gtk_widget_get_width(item.widget), gtk_widget_get_height(item.widget)};
+            select(item, gdk_rectangle_intersect(&band, &box, nullptr));
+        }
     }
 
     void Icons::on_dir_changed(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent event, gpointer data) {
@@ -491,7 +561,8 @@ namespace fenriz::desktop {
         auto* self = static_cast<Icons*>(data);
         const Item* item = self->item_at(x, y);
         if (!item)
-            return; // the desktop menu's
+            return;              // the desktop menu's
+        self->select_only(item); // the menu acts on this one alone
         gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
         self->menu_target_ = fs::path(icons::desktop_dir()) / item->name;
 
@@ -522,32 +593,43 @@ namespace fenriz::desktop {
         auto* self = static_cast<Icons*>(data);
         self->dragging_ = false;
         self->pressed_ = self->item_at(x, y);
-        if (self->pressed_)
-            self->drag_start_ = self->pressed_->pos;
+        if (!self->pressed_ || !self->pressed_->selected)
+            self->select_only(self->pressed_);
+        for (Item& item : self->items_)
+            item.drag_from = item.pos;
     }
 
     void Icons::on_drag_update(GtkGestureDrag* gesture, double dx, double dy, gpointer data) {
         auto* self = static_cast<Icons*>(data);
-        Item* item = self->pressed_;
-        if (!item)
-            return;
         if (!self->dragging_) {
             if (!gtk_drag_check_threshold(self->fixed_, 0, 0, static_cast<int>(dx), static_cast<int>(dy)))
                 return;
             self->dragging_ = true;
             gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED); // cancels the click
-            gtk_widget_insert_before(item->widget, self->fixed_, nullptr);           // raise
+            if (!self->pressed_)
+                gtk_widget_insert_before(self->band_, self->fixed_, nullptr); // raise
+            for (Item& item : self->items_)
+                if (item.selected)
+                    gtk_widget_insert_before(item.widget, self->fixed_, nullptr);
         }
-        self->drag_to(gesture, dx, dy);
+        if (self->pressed_)
+            self->drag_to(gesture, dx, dy);
+        else
+            self->band_to(gesture, dx, dy);
     }
 
     void Icons::on_drag_end(GtkGestureDrag* gesture, double dx, double dy, gpointer data) {
         auto* self = static_cast<Icons*>(data);
         if (self->pressed_ && self->dragging_) {
             self->drag_to(gesture, dx, dy); // Ctrl may have changed since the last motion
-            self->positions_[self->pressed_->name] = self->pressed_->pos;
+            for (const Item& item : self->items_)
+                if (item.selected)
+                    self->positions_[item.name] = item.pos;
             icons::save_positions(self->positions_);
+        } else if (self->pressed_) {
+            self->select_only(self->pressed_);
         }
+        gtk_widget_set_visible(self->band_, FALSE);
         self->pressed_ = nullptr;
         self->dragging_ = false;
     }
