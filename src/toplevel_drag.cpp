@@ -202,6 +202,8 @@ namespace fenriz::toplevel_drag {
         return nullptr;
     }
 
+    bool holds(const wlr_xdg_toplevel* toplevel) { return state.active && state.active->toplevel == toplevel; }
+
     void track(Server& server) {
         View* v = attached(server);
         if (!v || !server.cursor)

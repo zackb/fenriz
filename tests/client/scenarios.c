@@ -4096,6 +4096,88 @@ static void s_rule_geom(struct wlc* c) {
     wlc_destroy(bg);
 }
 
+// --- resize-sync ----------------------------------------------------------------------
+// A window opens at its tile's size, a drag configures only the tiles it resizes, and a client
+// has one size to answer at a time.
+
+#define RS_SUPER_SHIFT (64 | 1)
+
+static void rs_settle(struct wlc* c, struct win** w, int n) {
+    for (int round = 0; round < 4; round++) {
+        wlc_pump(c, 60);
+        for (int i = 0; i < n; i++)
+            if (!w[i]->acked)
+                wlc_paint(w[i], BLUE);
+    }
+}
+
+static void s_resize_sync(struct wlc* c) {
+    const int W = c->out_w, H = c->out_h;
+    wlc_keyboard_init(c);
+
+    // a | b over d: the a|b split moves everything, the b/d split leaves a alone.
+    struct win* w[3];
+    for (int i = 0; i < 3; i++) {
+        wlc_phase("window %d opens at its tile's size", i);
+        w[i] = wlc_toplevel(c, 300, 200, "fenriz-test resize-sync");
+        wlc_wait_configure(w[i]);
+        const int first_w = w[i]->cfg_width, first_h = w[i]->cfg_height;
+        wlc_map(w[i], BLUE);
+        rs_settle(c, w, i + 1);
+        if (first_w <= 0 || first_w != w[i]->cfg_width || first_h != w[i]->cfg_height)
+            wlc_die("first configure was %dx%d, the tile is %dx%d",
+                    first_w,
+                    first_h,
+                    w[i]->cfg_width,
+                    w[i]->cfg_height);
+    }
+    struct win *a = w[0], *d = w[2];
+
+    wlc_phase("dragging the b/d split with d silent");
+    const int x = W * 3 / 4, y = H * 3 / 4;
+    wlc_pointer_to(c, x, y);
+    rs_settle(c, w, 3);
+    zwp_virtual_keyboard_v1_modifiers(c->vk, RS_SUPER_SHIFT, 0, 0, 0);
+    wlc_pointer_button(c, BTN_LEFT, true);
+    rs_settle(c, w, 3);
+    const int a_before = a->configures, d_before = d->configures, d_h = d->cfg_height;
+    for (int i = 1; i <= 6; i++) {
+        wlc_pointer_to(c, x, y - 5 * i);
+        wlc_pump(c, 20);
+    }
+    if (a->configures != a_before)
+        wlc_die("the tile the drag does not resize got %d configures", a->configures - a_before);
+    if (d->configures != d_before + 1)
+        wlc_die("a client that has not answered got %d sizes, expected 1", d->configures - d_before);
+
+    wlc_phase("answering gets the next size");
+    wlc_paint(d, BLUE);
+    wlc_pump(c, 50);
+    if (d->configures != d_before + 2)
+        wlc_die("answering brought %d more sizes, expected 1", d->configures - d_before - 1);
+
+    wlc_phase("a silent client is asked again after the timeout");
+    wlc_pointer_to(c, x, y - 40);
+    wlc_pump(c, 400);
+    if (d->configures < d_before + 3)
+        wlc_die("the held-back size was never sent");
+
+    wlc_phase("releasing sends the final size at once");
+    wlc_paint(d, BLUE);
+    wlc_pointer_to(c, x, y - 45);
+    wlc_pump(c, 40);
+    wlc_pointer_to(c, x, y - 50);
+    wlc_pump(c, 40);
+    wlc_pointer_button(c, BTN_LEFT, false);
+    zwp_virtual_keyboard_v1_modifiers(c->vk, 0, 0, 0, 0);
+    wlc_pump(c, 40);
+    if (abs(d->cfg_height - (d_h + 50)) > 1)
+        wlc_die("after a 50px drag d is %dpx tall, expected %d", d->cfg_height, d_h + 50);
+
+    for (int i = 2; i >= 0; i--)
+        wlc_destroy(w[i]);
+}
+
 const struct scenario scenarios[] = {
     {"popup", s_popup, "toplevel -> popup -> nested popup, grab, reposition, off-screen anchor"},
     {"layer-popup", s_layer_popup, "corner-anchored popup and submenu on a full-output layer surface"},
@@ -4134,5 +4216,6 @@ const struct scenario scenarios[] = {
     {"pointer-mods", s_pointer_mods, "modifiers follow the pointer to a surface without keyboard focus"},
     {"button-hold", s_button_hold, "a held button keeps the pointer on the pressed surface until release"},
     {"rule-geom", s_rule_geom, "windowrule size= and position= place a float by screenshot"},
+    {"resize-sync", s_resize_sync, "tiles open at size; a drag configures only what it resizes, one size at a time"},
     {NULL, NULL, NULL},
 };

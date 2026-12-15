@@ -2,6 +2,7 @@
 
 struct wlr_drag;
 struct wlr_surface;
+struct wlr_xdg_toplevel;
 
 namespace fenriz {
 
@@ -19,6 +20,9 @@ namespace fenriz {
 
         // The window being dragged, or null when no drag has one attached.
         View* attached(Server& server);
+
+        // Whether the active drag has this toplevel attached, mapped or not.
+        bool holds(const wlr_xdg_toplevel* toplevel);
 
         // Move the attached window to the cursor.
         void track(Server& server);

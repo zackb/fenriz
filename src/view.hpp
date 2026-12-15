@@ -2,6 +2,7 @@
 
 #include "background_blur.hpp"
 
+#include <chrono>
 #include <wayland-server-core.h>
 
 struct wlr_xdg_toplevel;
@@ -57,12 +58,22 @@ namespace fenriz {
         int rule_x = 0, rule_y = 0;
         int rule_w = 0, rule_h = 0; // window-rule size; 0 = client picks
         bool float_self_sized = true;
-        bool urgent = false; // asked to be activated while unfocused; cleared on focus
+        uint32_t pick_serial = 0; // xdg configure that told a float to pick its own size; 0 = none
+        bool urgent = false;      // asked to be activated while unfocused; cleared on focus
 
         int req_w = 0, req_h = 0;
         bool acked = false;
 
-        bool configure_pending = false;
+        // Frame and content change together: while the client has yet to draw a newly requested
+        // size, the window stays at `drawn`. Bounded by SIZE_WAIT_MS.
+        Box drawn;                // tile rect on screen, slide offset included; width 0 = not shown
+        Box sent;                 // box the last requested size was computed from
+        uint32_t size_serial = 0; // xdg configure that carried it
+        bool waiting = false;     // holding at `drawn`
+        std::chrono::steady_clock::time_point wait_since;
+
+        bool configure_pending = false; // box has a size the client has not been sent yet
+        bool adopt_pending = false;     // adopt the client's size once it answers (float resize ended)
 
         // Render offset from box, in logical coords
         double anim_ox = 0, anim_oy = 0;
@@ -141,9 +152,16 @@ namespace fenriz {
     void view_set_fullscreen(View* view, bool on);
     void view_close(View* view); // ask the client to close (kill-active keybind)
     // Tell the client its on-screen geometry: xdg gets a size, X gets an absolute-coords
-    // configure (position + size). Computed from view->box minus the border. `if_resized`
-    // skips an xdg configure whose size is already the scheduled one.
-    void view_configure(View* view, bool if_resized = false);
+    // configure (position + size). Computed from view->box minus the border. A tiled
+    // xdg view already asked for that size is skipped. During an interactive resize a view still
+    // waiting on its last size is only flagged configure_pending.
+    void view_configure(View* view);
+
+    // Whether the client has drawn the last size it was asked for.
+    bool view_settled(const View* view);
+
+    // Give up on a client that has not answered its size within SIZE_WAIT_MS.
+    void view_check_wait(View* view);
 
     // Route seat keyboard input to a surface (notify_enter with the current keyboard
     // state). Used by focus_view and by layer surfaces that grab the keyboard.
@@ -204,8 +222,10 @@ namespace fenriz {
     // Prefers reversing the last directional jump (Server::nav_return).
     View* direction_target(Server& server, View* cur, int dx, int dy);
 
-    // (re)start the slide-into-place ease
+    // (re)start the slide-into-place ease. No movement leaves a running slide alone.
     inline void anim_slide(View* v, int dx, int dy) {
+        if (!dx && !dy && (v->anim_t < 1.0 || (v->anim_ox == 0 && v->anim_oy == 0)))
+            return;
         v->anim_ox += dx;
         v->anim_oy += dy;
         v->anim_sx = v->anim_ox;

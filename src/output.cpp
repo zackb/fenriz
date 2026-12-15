@@ -57,6 +57,11 @@ namespace fenriz::output {
                     place_view_nodes(view); // keep the held window under the cursor each frame
                     continue;
                 }
+                if (view->waiting) { // its slide starts once the client has drawn the new size
+                    view_check_wait(view);
+                    animating = true;
+                    continue;
+                }
                 if (view->anim_t < 1.0) {
                     view->anim_t = std::min(1.0, view->anim_t + step);
                     const double left = 1.0 - ease_out(view->anim_t); // offset still to travel

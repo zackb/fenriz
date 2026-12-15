@@ -134,6 +134,21 @@ namespace fenriz {
             }
         }
 
+        // The tile tree_insert() + place() would give a new window, without touching the tree.
+        inline Rect predict(Node* root, View* focus, Rect area, int gap) {
+            if (!root)
+                return area;
+            Node* f = find_leaf(root, focus);
+            if (!f)
+                f = last_leaf(root);
+            Node self, next, split;
+            split.vertical = f->rect.w >= f->rect.h;
+            split.child[0] = &self;
+            split.child[1] = &next;
+            place(&split, f->rect, gap);
+            return next.rect;
+        }
+
         // Shrink `tile` onto the content the client actually committed (border on each side) and center the shortfall
         inline Rect fit_content(Rect tile, int content_w, int content_h, int bw) {
             Rect r = tile;
@@ -225,6 +240,10 @@ namespace fenriz {
         // resize_node() for the leaf holding `v`, then flag the layout dirty so the frame
         // handler re-arranges once per frame rather than once per motion event.
         void resize_split(Server& server, View* v, double dx, double dy);
+
+        // The tile a window opening on `ws` next to `focus` would get; only w and h are meaningful
+        // on a scrolling workspace. Zero-sized if the workspace has no room or no output.
+        Rect predict(Server& server, const Workspace& ws, View* focus);
 
         // Lay out the workspace each output shows (dwindle or scrolling), setting each
         // View::box and requesting the toplevel resize. `animate` feeds the position delta
