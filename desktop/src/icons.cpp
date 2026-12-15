@@ -526,8 +526,8 @@ namespace fenriz::desktop {
             std::min(x0, x1), std::min(y0, y1), std::max(1, std::abs(x1 - x0)), std::max(1, std::abs(y1 - y0))};
 
         gtk_fixed_move(GTK_FIXED(fixed_), band_, band.x, band.y);
-        gtk_widget_set_size_request(band_, band.width, band.height);
         gtk_widget_set_visible(band_, TRUE);
+        gtk_widget_set_size_request(band_, band.width, band.height);
         for (Item& item : items_) {
             const GdkRectangle box = {
                 item.pos.x, item.pos.y, gtk_widget_get_width(item.widget), gtk_widget_get_height(item.widget)};
