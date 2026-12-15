@@ -4125,11 +4125,8 @@ static void s_resize_sync(struct wlc* c) {
         wlc_map(w[i], BLUE);
         rs_settle(c, w, i + 1);
         if (first_w <= 0 || first_w != w[i]->cfg_width || first_h != w[i]->cfg_height)
-            wlc_die("first configure was %dx%d, the tile is %dx%d",
-                    first_w,
-                    first_h,
-                    w[i]->cfg_width,
-                    w[i]->cfg_height);
+            wlc_die(
+                "first configure was %dx%d, the tile is %dx%d", first_w, first_h, w[i]->cfg_width, w[i]->cfg_height);
     }
     struct win *a = w[0], *d = w[2];
 
