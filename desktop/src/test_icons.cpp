@@ -44,6 +44,17 @@ int main() {
     assert(far.x < 1000 && far.y < 400);
     assert((clamp({5, 5}, 10, 10) == Pos{0, 0}));
 
+    // Snapping: the nearest free cell, always whole on screen.
+    assert(snap(b, {}, 1000, 400) == b);
+    assert((snap({b.x + 20, b.y - 20}, {}, 1000, 400) == b));
+    assert((snap({0, 0}, {}, 1000, 400) == a));
+    assert((snap({a.x + 5, a.y + 20}, {a}, 1000, 400) == b));          // occupied
+    assert((snap({a.x + 5, a.y}, {{a.x, a.y - 40}}, 1000, 400) != a)); // partly covered
+    const Pos edge = snap({5000, 5000}, {}, 1000, 400);
+    assert(clamp(edge, 1000, 400) == edge && edge != clamp({5000, 5000}, 1000, 400));
+    assert((snap({7, 9}, {a}, 120, 160) == Pos{7, 9})); // no cell left
+    assert((snap({7, 9}, {}, 10, 10) == Pos{0, 0}));
+
     // Round trip, including names a key file cannot hold as they are.
     assert(load_positions().empty());
     const Positions saved = {{"plain.txt", {1, 2}},

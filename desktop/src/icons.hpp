@@ -30,6 +30,9 @@ namespace fenriz::desktop {
         // The first grid cell, top to bottom then left to right, that overlaps nothing in `taken`.
         Pos first_free(const std::vector<Pos>& taken, int width, int height);
 
+        // The grid cell nearest `pos` that overlaps nothing in `taken`, or `pos` clamped when there is none.
+        Pos snap(Pos pos, const std::vector<Pos>& taken, int width, int height);
+
         // The XDG desktop directory, or "" when xdg-user-dirs has it disabled.
         std::string desktop_dir();
 
@@ -75,6 +78,7 @@ namespace fenriz::desktop {
         void layout();
         void open(const Item& item);
         Item* item_at(double x, double y);
+        void drag_to(GtkGestureDrag* gesture, double dx, double dy);
 
         static void on_dir_changed(GFileMonitor* m, GFile* file, GFile* other, GFileMonitorEvent event, gpointer data);
         static gboolean on_rebuild(gpointer data);

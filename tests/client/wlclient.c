@@ -410,10 +410,10 @@ static void kb_key(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t t, 
 }
 static void
     kb_modifiers(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t a, uint32_t b, uint32_t g, uint32_t grp) {
-    (void)d;
+    struct wlc* c = d;
+    c->kb_mods = a;
     (void)k;
     (void)serial;
-    (void)a;
     (void)b;
     (void)g;
     (void)grp;

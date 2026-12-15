@@ -4,8 +4,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 
 #include "blur.hpp"
 #include "config.hpp"
@@ -23,6 +25,12 @@ namespace fenriz::desktop {
         constexpr guint REBUILD_DELAY_MS = 200;
 
         namespace fs = std::filesystem;
+
+        bool is_free(icons::Pos cell, const std::vector<icons::Pos>& taken) {
+            return std::none_of(taken.begin(), taken.end(), [&](const icons::Pos& t) {
+                return std::abs(t.x - cell.x) < ITEM_WIDTH && std::abs(t.y - cell.y) < ITEM_HEIGHT;
+            });
+        }
 
         // What a symlink itself names, made absolute but not resolved further. Empty if `path` is not a link.
         fs::path link_target(const fs::path& path) {
@@ -111,11 +119,19 @@ namespace fenriz::desktop {
         Pos first_free(const std::vector<Pos>& taken, int width, int height) {
             for (int x = ORIGIN.x; x + ITEM_WIDTH <= width; x += CELL_WIDTH)
                 for (int y = ORIGIN.y; y + ITEM_HEIGHT <= height; y += CELL_HEIGHT)
-                    if (std::none_of(taken.begin(), taken.end(), [&](const Pos& t) {
-                            return std::abs(t.x - x) < ITEM_WIDTH && std::abs(t.y - y) < ITEM_HEIGHT;
-                        }))
+                    if (is_free({x, y}, taken))
                         return {x, y};
             return ORIGIN; // the screen is full, so stack them where they can be dragged apart
+        }
+
+        Pos snap(Pos pos, const std::vector<Pos>& taken, int width, int height) {
+            auto distance = [&](Pos p) { return std::hypot(p.x - pos.x, p.y - pos.y); };
+            std::optional<Pos> best;
+            for (int x = ORIGIN.x; x + ITEM_WIDTH <= width; x += CELL_WIDTH)
+                for (int y = ORIGIN.y; y + ITEM_HEIGHT <= height; y += CELL_HEIGHT)
+                    if (const Pos cell = {x, y}; (!best || distance(cell) < distance(*best)) && is_free(cell, taken))
+                        best = cell;
+            return best.value_or(clamp(pos, width, height));
         }
 
         std::string desktop_dir() {
@@ -432,6 +448,23 @@ namespace fenriz::desktop {
         return nullptr;
     }
 
+    // Put the held icon where the pointer has taken it, on the grid while Ctrl is down.
+    void Icons::drag_to(GtkGestureDrag* gesture, double dx, double dy) {
+        GdkRectangle screen;
+        gdk_monitor_get_geometry(monitor_, &screen);
+        icons::Pos pos = icons::clamp(
+            {drag_start_.x + static_cast<int>(dx), drag_start_.y + static_cast<int>(dy)}, screen.width, screen.height);
+        if (gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(gesture)) & GDK_CONTROL_MASK) {
+            std::vector<icons::Pos> taken;
+            for (const Item& item : items_)
+                if (&item != pressed_)
+                    taken.push_back(item.pos);
+            pos = icons::snap(pos, taken, screen.width, screen.height);
+        }
+        pressed_->pos = pos;
+        gtk_fixed_move(GTK_FIXED(fixed_), pressed_->widget, pos.x, pos.y);
+    }
+
     void Icons::on_dir_changed(GFileMonitor*, GFile*, GFile*, GFileMonitorEvent event, gpointer data) {
         // A file being written sends these continuously; CHANGES_DONE_HINT follows.
         if (event == G_FILE_MONITOR_EVENT_CHANGED)
@@ -505,18 +538,13 @@ namespace fenriz::desktop {
             gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED); // cancels the click
             gtk_widget_insert_before(item->widget, self->fixed_, nullptr);           // raise
         }
-        GdkRectangle screen;
-        gdk_monitor_get_geometry(self->monitor_, &screen);
-        item->pos =
-            icons::clamp({self->drag_start_.x + static_cast<int>(dx), self->drag_start_.y + static_cast<int>(dy)},
-                         screen.width,
-                         screen.height);
-        gtk_fixed_move(GTK_FIXED(self->fixed_), item->widget, item->pos.x, item->pos.y);
+        self->drag_to(gesture, dx, dy);
     }
 
-    void Icons::on_drag_end(GtkGestureDrag*, double, double, gpointer data) {
+    void Icons::on_drag_end(GtkGestureDrag* gesture, double dx, double dy, gpointer data) {
         auto* self = static_cast<Icons*>(data);
         if (self->pressed_ && self->dragging_) {
+            self->drag_to(gesture, dx, dy); // Ctrl may have changed since the last motion
             self->positions_[self->pressed_->name] = self->pressed_->pos;
             icons::save_positions(self->positions_);
         }

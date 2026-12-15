@@ -3941,6 +3941,46 @@ static void s_ws_fade(struct wlc* c) {
     wlc_destroy(red);
 }
 
+// --- pointer-mods ---------------------------------------------------------------------
+// A surface that never takes keyboard focus still learns the modifiers while the pointer is on
+// it, which is what a modified click or drag on the wallpaper depends on.
+
+static void s_pointer_mods(struct wlc* c) {
+    const uint32_t ctrl = 4;
+    wlc_keyboard_init(c);
+
+    wlc_phase("entering a layer surface with ctrl already down");
+    zwp_virtual_keyboard_v1_modifiers(c->vk, ctrl, 0, 0, 0);
+    wlc_pump(c, 100);
+    if (c->kb_mods != 0)
+        wlc_die("modifiers arrived with neither keyboard nor pointer focus");
+    struct win* l = wlc_layer(c, "fenriz-test-mods", ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND);
+    if (!l)
+        wlc_die("compositor has no zwlr_layer_shell_v1");
+    wlc_map(l, BLUE);
+    wlc_pointer_to(c, 200, 200);
+    wlc_pump(c, 200);
+    if (c->enter_surface != l->surface)
+        wlc_die("the pointer is not on the layer surface; nothing below is meaningful");
+    if (c->kb_mods != ctrl)
+        wlc_die("modifiers on pointer enter are %u, expected ctrl", c->kb_mods);
+
+    wlc_phase("releasing and pressing ctrl under the pointer");
+    zwp_virtual_keyboard_v1_modifiers(c->vk, 0, 0, 0, 0);
+    wlc_pump(c, 100);
+    if (c->kb_mods != 0)
+        wlc_die("ctrl release did not arrive");
+    zwp_virtual_keyboard_v1_modifiers(c->vk, ctrl, 0, 0, 0);
+    wlc_pump(c, 100);
+    if (c->kb_mods != ctrl)
+        wlc_die("ctrl press did not arrive");
+    if (c->kb_focus || c->kb_enters)
+        wlc_die("the layer surface was given the keyboard");
+
+    zwp_virtual_keyboard_v1_modifiers(c->vk, 0, 0, 0, 0);
+    wlc_destroy(l);
+}
+
 // --- rule-geom ------------------------------------------------------------------------
 // windowrule size= and position=: the float opens at the rule's size, not its own, with its
 // top-left at the rule's offset (position beats center). Checked by screenshot.
@@ -4023,6 +4063,7 @@ const struct scenario scenarios[] = {
     {"flip", s_flip, "flip pairs: a paired half is drawn at its own scale, before, during and after a turn"},
     {"flip-blur", s_flip_blur, "flip pairs: a blurred window's blur narrows with it through the turn"},
     {"ws-fade", s_ws_fade, "workspace switch crossfades the outgoing frame into the incoming one"},
+    {"pointer-mods", s_pointer_mods, "modifiers follow the pointer to a surface without keyboard focus"},
     {"rule-geom", s_rule_geom, "windowrule size= and position= place a float by screenshot"},
     {NULL, NULL, NULL},
 };

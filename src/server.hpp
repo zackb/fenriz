@@ -241,6 +241,7 @@ namespace fenriz {
         SignalListener l_new_virtual_keyboard;
         SignalListener l_new_inhibitor;
         SignalListener l_keyboard_focus_change;
+        SignalListener l_pointer_focus_change;
         SignalListener l_output_apply;
         SignalListener l_output_test;
         SignalListener l_session_active;

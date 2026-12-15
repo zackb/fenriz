@@ -60,6 +60,7 @@ struct wlc {
     // lock scenario: a locked session must not be typing into the desktop.
     struct wl_surface* kb_focus;
     int kb_enters, kb_leaves, kb_keys;
+    uint32_t kb_mods; // depressed modifiers, per the last wl_keyboard.modifiers
     // Cursor position the injected pointer has been walked to, in layout coordinates.
     int px, py;
     struct wl_output* outputs[8];
