@@ -397,6 +397,7 @@ int main() {
         assert(anim_dt(5.0, period, true) == period);
         assert(anim_dt(0.0, period, true) == period);
         assert(anim_dt(-1.0, period, true) == period);
+        assert(anim_dt(0.1, period, true) == 2 * period);
 
         // An animation at least one frame long is never consumed by its own first step, for
         // any idle gap. Shorter than a frame it legitimately lands in one, so it is excluded.

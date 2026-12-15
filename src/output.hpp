@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -34,11 +35,12 @@ namespace fenriz {
         }
 
         // The step to advance animations by this frame. `raw` is the gap since the last frame
-        // that animated, `period` one refresh interval.
+        // that animated, `period` one refresh interval. A stall counts as two intervals at most,
+        // so it slows an animation down rather than skipping through it.
         inline double anim_dt(double raw, double period, bool was_animating) {
             if (!was_animating || raw <= 0 || raw > 1.0)
                 return period;
-            return raw;
+            return std::min(raw, 2 * period);
         }
 
         // Per-output state

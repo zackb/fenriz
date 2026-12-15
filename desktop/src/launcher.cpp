@@ -7,6 +7,7 @@
 
 #include "blur.hpp"
 #include "calc.hpp"
+#include "icons.hpp"
 #include "spawn.hpp"
 
 namespace fenriz::desktop {
@@ -40,6 +41,22 @@ namespace fenriz::desktop {
 
             gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
             return row;
+        }
+
+        // The desktop entry's path, or "" for an app that has none.
+        std::string entry_path(GAppInfo* info) {
+            return G_IS_DESKTOP_APP_INFO(info) ? str_or_empty(g_desktop_app_info_get_filename(G_DESKTOP_APP_INFO(info)))
+                                               : "";
+        }
+
+        void show_pin_state(GtkWidget* pin, icons::Pin state) {
+            const char* text = state == icons::Pin::None     ? "Add to desktop (Ctrl+D)"
+                               : state == icons::Pin::Pinned ? "Remove from desktop (Ctrl+D)"
+                                                             : "The desktop already has a file with this name";
+            gtk_widget_set_tooltip_text(pin, text);
+            gtk_accessible_update_property(GTK_ACCESSIBLE(pin), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+            (state == icons::Pin::None ? gtk_widget_remove_css_class : gtk_widget_add_css_class)(pin, "pinned");
+            (state == icons::Pin::Taken ? gtk_widget_add_css_class : gtk_widget_remove_css_class)(pin, "taken");
         }
     } // namespace
 
@@ -138,10 +155,15 @@ namespace fenriz::desktop {
             g_object_set_data(G_OBJECT(row), "calc", GINT_TO_POINTER(1));
             gtk_list_box_append(GTK_LIST_BOX(list_), row);
         }
+        const bool pinnable = cfg_.desktop_icons && !icons::desktop_dir().empty();
         for (int idx : shown_) {
             GtkWidget* row = make_row(gtk_image_new_from_gicon(g_app_info_get_icon(entries_[idx].info)),
                                       entries_[idx].fields.name.c_str());
             g_object_set_data(G_OBJECT(row), "entry-index", GINT_TO_POINTER(idx));
+            if (GtkWidget* pin = pinnable ? make_pin(entries_[idx]) : nullptr) {
+                gtk_box_append(GTK_BOX(gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row))), pin);
+                g_object_set_data(G_OBJECT(row), "pin", pin);
+            }
             gtk_list_box_append(GTK_LIST_BOX(list_), row);
         }
 
@@ -184,14 +206,45 @@ namespace fenriz::desktop {
         }
     }
 
+    GtkWidget* Launcher::make_pin(const Entry& entry) {
+        const std::string path = entry_path(entry.info);
+        if (path.empty())
+            return nullptr;
+        GtkWidget* pin = gtk_button_new_from_icon_name("fenriz-pin-symbolic");
+        gtk_widget_add_css_class(pin, "launcher-pin");
+        gtk_widget_add_css_class(pin, "flat");
+        gtk_widget_set_valign(pin, GTK_ALIGN_CENTER);
+        gtk_widget_set_focusable(pin, FALSE); // typing stays in the search entry
+        show_pin_state(pin, icons::pin_state(path));
+        g_signal_connect(pin, "clicked", G_CALLBACK(on_pin_clicked), this);
+        return pin;
+    }
+
+    void Launcher::toggle_pin(GtkListBoxRow* row) {
+        auto* pin = row ? static_cast<GtkWidget*>(g_object_get_data(G_OBJECT(row), "pin")) : nullptr;
+        if (!pin)
+            return;
+        const int idx = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "entry-index"));
+        show_pin_state(pin, icons::toggle_pin(entry_path(entries_[idx].info)));
+    }
+
+    void Launcher::on_pin_clicked(GtkButton* button, gpointer data) {
+        GtkWidget* row = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_LIST_BOX_ROW);
+        static_cast<Launcher*>(data)->toggle_pin(GTK_LIST_BOX_ROW(row));
+    }
+
     void Launcher::on_search_changed(GtkEditable*, gpointer data) { static_cast<Launcher*>(data)->refilter(); }
 
     void Launcher::on_row_activated(GtkListBox*, GtkListBoxRow* row, gpointer data) {
         static_cast<Launcher*>(data)->activate_row(row);
     }
 
-    gboolean Launcher::on_key(GtkEventControllerKey*, guint keyval, guint, GdkModifierType, gpointer data) {
+    gboolean Launcher::on_key(GtkEventControllerKey*, guint keyval, guint, GdkModifierType state, gpointer data) {
         auto* self = static_cast<Launcher*>(data);
+        if ((state & GDK_CONTROL_MASK) && gdk_keyval_to_lower(keyval) == GDK_KEY_d) {
+            self->toggle_pin(gtk_list_box_get_selected_row(GTK_LIST_BOX(self->list_)));
+            return TRUE;
+        }
         switch (keyval) {
         case GDK_KEY_Escape:
             self->close();

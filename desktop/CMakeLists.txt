@@ -55,6 +55,7 @@ add_executable(fenriz-desktop
     src/blur.cpp
     src/log.cpp
     src/background.cpp
+    src/icons.cpp
     src/wallpaper.cpp
     src/wallpaper_picker.cpp
     src/brightness.cpp
@@ -137,6 +138,13 @@ target_include_directories(desktop_wallpaper_test PRIVATE ${CMAKE_CURRENT_SOURCE
 target_link_libraries(desktop_wallpaper_test PRIVATE PkgConfig::GTK4)
 target_compile_options(desktop_wallpaper_test PRIVATE -UNDEBUG)
 
+add_executable(desktop_icons_test src/icons.cpp src/spawn.cpp src/config.cpp src/blur.cpp src/test_icons.cpp
+               ${CMAKE_CURRENT_BINARY_DIR}/ext-background-effect-v1-protocol.c
+               ${CMAKE_CURRENT_BINARY_DIR}/ext-background-effect-v1-client-protocol.h)
+target_include_directories(desktop_icons_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(desktop_icons_test PRIVATE PkgConfig::GTK4 PkgConfig::GIO_UNIX PkgConfig::WAYLAND)
+target_compile_options(desktop_icons_test PRIVATE -UNDEBUG)
+
 add_executable(desktop_brightness_test src/brightness.cpp src/test_brightness.cpp)
 target_include_directories(desktop_brightness_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(desktop_brightness_test PRIVATE PkgConfig::GIO_UNIX)
@@ -213,6 +221,7 @@ add_test(NAME frecency COMMAND desktop_frecency_test)
 add_test(NAME search   COMMAND desktop_search_test)
 add_test(NAME calc     COMMAND desktop_calc_test)
 add_test(NAME auth     COMMAND desktop_auth_test)
+add_test(NAME icons    COMMAND desktop_icons_test)
 add_test(NAME brightness COMMAND desktop_brightness_test)
 add_test(NAME volume   COMMAND desktop_volume_test)
 add_test(NAME wallpaper COMMAND desktop_wallpaper_test)

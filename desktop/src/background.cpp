@@ -17,6 +17,7 @@ namespace fenriz::desktop {
             GListModel* monitors = gdk_display_get_monitors(gdk_display_get_default());
             g_signal_handler_disconnect(monitors, monitors_handler_);
         }
+        icons_.reset();
         for (auto& [monitor, surface] : surfaces_) {
             gtk_widget_unparent(surface.popover);
             gtk_window_destroy(surface.window);
@@ -27,6 +28,8 @@ namespace fenriz::desktop {
     void Background::start(GtkApplication* app) {
         app_ = app;
         menu_model_ = menu::build_model(cfg_);
+        if (cfg_.desktop_icons)
+            icons_ = std::make_unique<Icons>();
         GListModel* monitors = gdk_display_get_monitors(gdk_display_get_default());
         monitors_handler_ = g_signal_connect(monitors, "items-changed", G_CALLBACK(on_monitors_changed), this);
         sync_monitors();
@@ -49,6 +52,14 @@ namespace fenriz::desktop {
             live.push_back(monitor);
             if (!surfaces_.contains(monitor))
                 add_monitor(monitor);
+        }
+
+        // Before any surface goes, so the icons leave the one they are on while it still exists.
+        if (icons_) {
+            if (live.empty())
+                icons_->attach(nullptr, nullptr);
+            else
+                icons_->attach(GTK_OVERLAY(surfaces_[live.front()].overlay), live.front());
         }
 
         std::vector<GdkMonitor*> gone;
@@ -91,8 +102,11 @@ namespace fenriz::desktop {
         GtkWidget* picture = gtk_picture_new();
         gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
         gtk_widget_set_can_target(picture, FALSE); // right-clicks belong to the surface
-        gtk_widget_set_vexpand(picture, TRUE);
-        gtk_box_append(GTK_BOX(content), picture);
+
+        GtkWidget* overlay = gtk_overlay_new();
+        gtk_widget_set_vexpand(overlay, TRUE);
+        gtk_overlay_set_child(GTK_OVERLAY(overlay), picture);
+        gtk_box_append(GTK_BOX(content), overlay);
 
         GtkWindow* window = GTK_WINDOW(gtk_application_window_new(app_));
         gtk_layer_init_for_window(window);
@@ -115,7 +129,7 @@ namespace fenriz::desktop {
 
         GtkGesture* click = gtk_gesture_click_new();
         gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
-        surfaces_[monitor] = Surface{window, content, popover, picture};
+        surfaces_[monitor] = Surface{window, content, popover, picture, overlay};
         g_signal_connect(click, "pressed", G_CALLBACK(on_right_click), popover);
         gtk_widget_add_controller(content, GTK_EVENT_CONTROLLER(click));
 

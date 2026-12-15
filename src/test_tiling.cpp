@@ -156,6 +156,25 @@ int main() {
         }
     }
 
+    // predict() names the tile a new window gets before it is inserted: first window, wide
+    // split, tall split, uneven ratio, and a focus hint that isn't in the tree.
+    {
+        const Rect area = {10, 10, 980, 980};
+        Node* root = nullptr;
+        View* focus = nullptr;
+        for (int i = 1; i <= 6; i++) {
+            const Rect want = predict(root, focus, area, 10);
+            add(root, tag(i), focus);
+            const Rect got = box(root, tag(i));
+            assert(want.x == got.x && want.y == got.y && want.w == got.w && want.h == got.h);
+            if (i == 2) {
+                resize_node(find_leaf(root, tag(1)), +150, 0);
+                place(root, area, 10);
+            }
+            focus = i == 4 ? tag(99) : tag(i % 3 + 1);
+        }
+    }
+
     // Drag-to-resize. The load-bearing claim is that the divider follows the cursor
     // regardless of which tile you grabbed: dragging right from the LEFT tile and dragging
     // right from the RIGHT tile must both move the split right. Get the sign wrong for one

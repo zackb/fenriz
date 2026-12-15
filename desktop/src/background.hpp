@@ -3,8 +3,10 @@
 #include <gtk/gtk.h>
 
 #include <map>
+#include <memory>
 
 #include "config.hpp"
+#include "icons.hpp"
 
 namespace fenriz::desktop {
 
@@ -28,6 +30,7 @@ namespace fenriz::desktop {
             GtkWidget* content;
             GtkWidget* popover;
             GtkWidget* picture;
+            GtkWidget* overlay;
         };
 
         void sync_monitors();
@@ -42,6 +45,7 @@ namespace fenriz::desktop {
         GtkApplication* app_ = nullptr;
         GMenuModel* menu_model_ = nullptr;
         std::map<GdkMonitor*, Surface> surfaces_;
+        std::unique_ptr<Icons> icons_; // null when disabled
         gulong monitors_handler_ = 0;
     };
 

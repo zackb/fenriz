@@ -23,6 +23,9 @@ namespace fenriz {
         // The view under an active interactive move/resize grab, or null. Lets the commit
         // handler avoid reconciling a float's box from a lagging client geometry mid-drag.
         View* grabbed_view();
+
+        // Whether an interactive resize (tile or float) is in progress.
+        bool resizing();
         // Put the cursor in the middle of an output. Used when focus crosses screens, so the
         // pointer doesn't stay behind on the one the user just left.
         void warp_to_output(Server& server, output::Output* o);

@@ -13,6 +13,10 @@ namespace fenriz {
     // Create the keyboard-side protocol globals (virtual-keyboard, shortcuts-inhibit).
     void init_keyboard(Server& server);
 
+    // Send the modifier state to the client under the pointer. The seat only tells the one with keyboard focus, and
+    // a surface that never takes focus still needs it for a modified click, drag or scroll.
+    void notify_pointer_modifiers(Server& server);
+
     // Set up a newly-attached input device (keyboards handled here; pointers -> cursor).
     void handle_new_input(Server& server, wlr_input_device* device);
 

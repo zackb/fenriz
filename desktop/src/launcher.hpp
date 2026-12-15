@@ -39,9 +39,12 @@ namespace fenriz::desktop {
         void refilter();
         void activate_row(GtkListBoxRow* row);
         void move_selection(int delta);
+        GtkWidget* make_pin(const Entry& entry);
+        void toggle_pin(GtkListBoxRow* row);
 
         static void on_apps_changed(GAppInfoMonitor* monitor, gpointer data);
         static void on_search_changed(GtkEditable* editable, gpointer data);
+        static void on_pin_clicked(GtkButton* button, gpointer data);
         static void on_row_activated(GtkListBox* box, GtkListBoxRow* row, gpointer data);
         static gboolean on_key(GtkEventControllerKey* c, guint keyval, guint code, GdkModifierType state, gpointer d);
 

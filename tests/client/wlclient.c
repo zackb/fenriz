@@ -314,11 +314,11 @@ static void pointer_leave(void* d, struct wl_pointer* p, uint32_t serial, struct
     ((struct wlc*)d)->last_serial = serial;
 }
 static void pointer_motion(void* d, struct wl_pointer* p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
-    (void)d;
+    struct wlc* c = d;
     (void)p;
     (void)t;
-    (void)x;
-    (void)y;
+    c->motion_sx = wl_fixed_to_int(x);
+    c->motion_sy = wl_fixed_to_int(y);
 }
 static void pointer_button(void* d, struct wl_pointer* p, uint32_t serial, uint32_t t, uint32_t b, uint32_t state) {
     (void)p;
@@ -410,10 +410,10 @@ static void kb_key(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t t, 
 }
 static void
     kb_modifiers(void* d, struct wl_keyboard* k, uint32_t serial, uint32_t a, uint32_t b, uint32_t g, uint32_t grp) {
-    (void)d;
+    struct wlc* c = d;
+    c->kb_mods = a;
     (void)k;
     (void)serial;
-    (void)a;
     (void)b;
     (void)g;
     (void)grp;

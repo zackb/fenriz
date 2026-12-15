@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <linux/input-event-codes.h>
+#include <set>
 #include <string>
 
 #include "keyboard.hpp"
@@ -54,6 +55,11 @@ namespace fenriz::cursor {
 
             std::string theme;
             int size = 0;
+
+            std::set<uint32_t> buttons; // held down now, whoever they went to
+            // where the press went
+            wlr_surface* held = nullptr;
+            double focus_x = 0, focus_y = 0; // layout position of the pointer focus's origin
 
             Grab grab = Grab::None;
             View* grabbed = nullptr;
@@ -153,11 +159,15 @@ namespace fenriz::cursor {
             return best;
         }
 
-        // Apply an interactive drag by a cursor delta (px). Returns true if a grab consumed
-        // the motion (so passthrough pointer handling is skipped).
-        bool process_grab(Cursor* c, double dx, double dy) {
+        // Apply an interactive drag for a cursor that just moved from (ox,oy). Returns true if
+        // a grab consumed the motion (so passthrough pointer handling is skipped).
+        bool process_grab(Cursor* c, double ox, double oy) {
             Server& server = *c->server;
             View* v = c->grabbed;
+            const double dx = c->cursor->x - ox, dy = c->cursor->y - oy;
+            // Whole px between rounded positions, so fractional motion adds up instead of being lost
+            const int idx = (int)(std::lround(c->cursor->x) - std::lround(ox));
+            const int idy = (int)(std::lround(c->cursor->y) - std::lround(oy));
             switch (c->grab) {
             case Grab::None:
                 return false;
@@ -192,8 +202,8 @@ namespace fenriz::cursor {
                 return true;
             }
             case Grab::MoveFloat:
-                v->box.x += (int)dx;
-                v->box.y += (int)dy;
+                v->box.x += idx;
+                v->box.y += idy;
                 return true;
             case Grab::ResizeFloat: {
                 // Grab the corner nearest where the drag started (resize_edges)
@@ -207,16 +217,16 @@ namespace fenriz::cursor {
                 min_w = std::max(1, min_w + 2 * bw);
                 min_h = std::max(1, min_h + 2 * bw);
                 if (e & WLR_EDGE_LEFT) {
-                    v->box.width = std::max(min_w, v->box.width - (int)dx);
+                    v->box.width = std::max(min_w, v->box.width - idx);
                     v->box.x = right - v->box.width;
                 } else {
-                    v->box.width = std::max(min_w, v->box.width + (int)dx);
+                    v->box.width = std::max(min_w, v->box.width + idx);
                 }
                 if (e & WLR_EDGE_TOP) {
-                    v->box.height = std::max(min_h, v->box.height - (int)dy);
+                    v->box.height = std::max(min_h, v->box.height - idy);
                     v->box.y = bottom - v->box.height;
                 } else {
-                    v->box.height = std::max(min_h, v->box.height + (int)dy);
+                    v->box.height = std::max(min_h, v->box.height + idy);
                 }
                 // Don't configure here: this runs once per motion event. Flag it and let the
                 // frame handler send one configure per frame.
@@ -356,6 +366,19 @@ namespace fenriz::cursor {
             if (hidden)
                 wlr_scene_node_set_enabled(&hidden->node, true);
 
+            // held button keeps the pointer on the surface it was pressed on
+            const bool holding = c->held && c->held == server.seat->pointer_state.focused_surface && c->held->mapped &&
+                                 !server.locked && !wlr_seat_pointer_has_grab(server.seat);
+            if (holding && surface != c->held) {
+                surface = c->held;
+                sx = lx - c->focus_x;
+                sy = ly - c->focus_y;
+                hit = nullptr; // nor does the window passed over take the keyboard
+            } else if (surface) {
+                c->focus_x = lx - sx;
+                c->focus_y = ly - sy;
+            }
+
             // Pointer focus is changing right here, and a constraint only ever applies to
             // the surface that holds it
             set_constraint(c,
@@ -412,7 +435,7 @@ namespace fenriz::cursor {
 
             const double ox = c->cursor->x, oy = c->cursor->y;
             wlr_cursor_move(c->cursor, &event->pointer->base, dx, dy);
-            if (process_grab(c, c->cursor->x - ox, c->cursor->y - oy)) {
+            if (process_grab(c, ox, oy)) {
                 if (c->grabbed)
                     place_view_nodes(c->grabbed); // reflect the move now; no client damage drives the drag
                 schedule_frame_at_cursor(c);
@@ -445,7 +468,7 @@ namespace fenriz::cursor {
             // warp_closest(ox+dx, oy+dy) is what wlr_cursor_warp_absolute does internally,
             // so this is identical when unconstrained
             wlr_cursor_warp_closest(c->cursor, &event->pointer->base, ox + dx, oy + dy);
-            if (process_grab(c, c->cursor->x - ox, c->cursor->y - oy)) {
+            if (process_grab(c, ox, oy)) {
                 if (c->grabbed)
                     place_view_nodes(c->grabbed);
                 schedule_frame_at_cursor(c);
@@ -459,14 +482,26 @@ namespace fenriz::cursor {
             auto* event = static_cast<wlr_pointer_button_event*>(data);
             Server& server = *c->server;
 
-            if (c->server->cleaning)
+            if (event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+                c->buttons.insert(event->button);
+            else
+                c->buttons.erase(event->button);
+
+            if (c->server->cleaning) {
+                if (c->buttons.empty())
+                    c->held = nullptr;
                 return;
+            }
 
             // Pointer focus is otherwise only refreshed on motion, so a click after the scene
             // changed under a stationary cursor (popup closed, window mapped, workspace switched)
             // would forward to a stale/blank pointer focus and be dropped. Rebase first.
             if (c->grab == Grab::None)
                 process_motion(c, event->time_msec);
+
+            wlr_surface* const held = c->held;
+            if (c->buttons.empty())
+                c->held = nullptr;
 
             // Locked: forward to the seat and stop.
             if (server.locked) {
@@ -489,14 +524,16 @@ namespace fenriz::cursor {
                     // size on button-up instead of waiting for the next focus-change commit.
                     View* ended = c->grabbed;
                     const bool was_resize_float = c->grab == Grab::ResizeFloat;
+                    const bool was_resize = resizing();
                     c->grab = Grab::None;
                     c->grabbed = nullptr;
+                    if (was_resize) // send every size held back during the drag
+                        tiling::arrange(server, false);
                     if (was_resize_float && ended) {
-                        if (ended->configure_pending) {
-                            ended->configure_pending = false;
-                            view_configure(ended);
-                        }
-                        view_adopt_float_size(ended);
+                        if (view_settled(ended))
+                            view_adopt_float_size(ended);
+                        else
+                            ended->adopt_pending = true;
                     }
                     process_motion(c, event->time_msec); // restore the passthrough cursor image
                     return;                              // swallow the release that ended the drag
@@ -522,6 +559,7 @@ namespace fenriz::cursor {
                         v->dragging = (c->grab == Grab::Swap); // float above tiles, hold offset
                         if (c->grab == Grab::Swap) {
                             // dragged tile leaves the layout and follows the cursor above its siblings
+                            v->anim_t = 1.0; // the drag owns the offset now
                             if (v->scene_tree)
                                 wlr_scene_node_raise_to_top(&v->scene_tree->node);
                             c->grab_home = v->box; // dragging back over here reverts the preview
@@ -558,6 +596,16 @@ namespace fenriz::cursor {
                 }
             }
             wlr_seat_pointer_notify_button(server.seat, event->time_msec, event->button, event->state);
+
+            wlr_surface* focused = server.seat->pointer_state.focused_surface;
+            if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+                c->held = focused;
+            } else if (held && !c->held && held == focused) {
+                // Released away from where it was pressed: hand the pointer to what is under it.
+                double sx, sy;
+                if (scene_surface_at(server, c->cursor->x, c->cursor->y, &sx, &sy) != focused)
+                    process_motion(c, event->time_msec);
+            }
         }
 
         // True if libinput is inverting this device's scroll deltas
@@ -758,6 +806,8 @@ namespace fenriz::cursor {
     }
 
     View* grabbed_view() { return g_cursor ? g_cursor->grabbed : nullptr; }
+
+    bool resizing() { return g_cursor && (g_cursor->grab == Grab::ResizeFloat || g_cursor->grab == Grab::ResizeTile); }
 
     void warp_to_output(Server& server, output::Output* o) {
         if (!server.cursor || !o)

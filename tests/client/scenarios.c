@@ -3941,6 +3941,114 @@ static void s_ws_fade(struct wlc* c) {
     wlc_destroy(red);
 }
 
+// --- pointer-mods ---------------------------------------------------------------------
+// A surface that never takes keyboard focus still learns the modifiers while the pointer is on
+// it, which is what a modified click or drag on the wallpaper depends on.
+
+static void s_pointer_mods(struct wlc* c) {
+    const uint32_t ctrl = 4;
+    wlc_keyboard_init(c);
+
+    wlc_phase("entering a layer surface with ctrl already down");
+    zwp_virtual_keyboard_v1_modifiers(c->vk, ctrl, 0, 0, 0);
+    wlc_pump(c, 100);
+    if (c->kb_mods != 0)
+        wlc_die("modifiers arrived with neither keyboard nor pointer focus");
+    struct win* l = wlc_layer(c, "fenriz-test-mods", ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND);
+    if (!l)
+        wlc_die("compositor has no zwlr_layer_shell_v1");
+    wlc_map(l, BLUE);
+    wlc_pointer_to(c, 200, 200);
+    wlc_pump(c, 200);
+    if (c->enter_surface != l->surface)
+        wlc_die("the pointer is not on the layer surface; nothing below is meaningful");
+    if (c->kb_mods != ctrl)
+        wlc_die("modifiers on pointer enter are %u, expected ctrl", c->kb_mods);
+
+    wlc_phase("releasing and pressing ctrl under the pointer");
+    zwp_virtual_keyboard_v1_modifiers(c->vk, 0, 0, 0, 0);
+    wlc_pump(c, 100);
+    if (c->kb_mods != 0)
+        wlc_die("ctrl release did not arrive");
+    zwp_virtual_keyboard_v1_modifiers(c->vk, ctrl, 0, 0, 0);
+    wlc_pump(c, 100);
+    if (c->kb_mods != ctrl)
+        wlc_die("ctrl press did not arrive");
+    if (c->kb_focus || c->kb_enters)
+        wlc_die("the layer surface was given the keyboard");
+
+    zwp_virtual_keyboard_v1_modifiers(c->vk, 0, 0, 0, 0);
+    wlc_destroy(l);
+}
+
+// --- button-hold ----------------------------------------------------------------------
+// A button held down keeps the pointer on the surface it was pressed on, wherever it goes, so a
+// text selection or scrollbar drag survives leaving its window.
+
+static void s_button_hold(struct wlc* c) {
+    const int right_button = 0x111;
+    wlc_keyboard_init(c);
+    struct win* a = wlc_toplevel(c, 300, 200, "fenriz-test hold-a");
+    wlc_map(a, BLUE);
+    struct win* b = wlc_toplevel(c, 300, 200, "fenriz-test hold-b");
+    wlc_map(b, GREEN);
+    wlc_pump(c, 300);
+    wlc_paint(a, BLUE); // at the size each was given once both were tiled
+    wlc_paint(b, GREEN);
+    wlc_pump(c, 100);
+
+    const int ax = c->out_w / 4, bx = c->out_w * 3 / 4, y = c->out_h / 2;
+    wlc_pointer_to(c, bx, y);
+    wlc_pump(c, 100);
+    if (c->enter_surface != b->surface)
+        wlc_die("window b is not on the right half; nothing below is meaningful");
+    wlc_pointer_to(c, ax, y);
+    wlc_pump(c, 100);
+    if (c->enter_surface != a->surface || c->kb_focus != a->surface)
+        wlc_die("window a is not on the left half, or did not take focus");
+
+    wlc_phase("dragging from one window across another");
+    const int sx = c->enter_sx, sy = c->enter_sy, enters = c->enters;
+    wlc_pointer_button(c, BTN_LEFT, true);
+    wlc_pointer_to(c, bx, y + 10);
+    wlc_pump(c, 100);
+    if (c->enters != enters)
+        wlc_die("the pointer entered another surface with a button held");
+    if (c->motion_sx != sx + bx - ax || c->motion_sy != sy + 10)
+        wlc_die(
+            "motion outside the window is %d,%d, expected %d,%d", c->motion_sx, c->motion_sy, sx + bx - ax, sy + 10);
+    if (c->kb_focus != a->surface)
+        wlc_die("the window passed over took the keyboard");
+
+    wlc_phase("a second button going up does not end the hold");
+    wlc_pointer_button(c, right_button, true);
+    wlc_pointer_button(c, right_button, false);
+    wlc_pointer_to(c, bx, y);
+    wlc_pump(c, 100);
+    if (c->enters != enters)
+        wlc_die("releasing one of two buttons let the pointer go");
+
+    wlc_phase("the last release hands the pointer over without another motion");
+    wlc_pointer_button(c, BTN_LEFT, false);
+    wlc_pump(c, 100);
+    if (c->enter_surface != b->surface)
+        wlc_die("the window under the pointer was not entered on release");
+
+    wlc_phase("the pressed window going away frees the pointer");
+    wlc_pointer_button(c, BTN_LEFT, true);
+    wlc_pump(c, 100);
+    wlc_destroy(b);
+    wlc_pump(c, 300);
+    wlc_pointer_to(c, ax, y);
+    wlc_pump(c, 100);
+    if (c->enter_surface != a->surface)
+        wlc_die("the pointer is stuck on a destroyed window");
+    wlc_pointer_button(c, BTN_LEFT, false);
+    wlc_pump(c, 100);
+
+    wlc_destroy(a);
+}
+
 // --- rule-geom ------------------------------------------------------------------------
 // windowrule size= and position=: the float opens at the rule's size, not its own, with its
 // top-left at the rule's offset (position beats center). Checked by screenshot.
@@ -3988,6 +4096,85 @@ static void s_rule_geom(struct wlc* c) {
     wlc_destroy(bg);
 }
 
+// --- resize-sync ----------------------------------------------------------------------
+// A window opens at its tile's size, a drag configures only the tiles it resizes, and a client
+// has one size to answer at a time.
+
+#define RS_SUPER_SHIFT (64 | 1)
+
+static void rs_settle(struct wlc* c, struct win** w, int n) {
+    for (int round = 0; round < 4; round++) {
+        wlc_pump(c, 60);
+        for (int i = 0; i < n; i++)
+            if (!w[i]->acked)
+                wlc_paint(w[i], BLUE);
+    }
+}
+
+static void s_resize_sync(struct wlc* c) {
+    const int W = c->out_w, H = c->out_h;
+    wlc_keyboard_init(c);
+
+    // a | b over d: the a|b split moves everything, the b/d split leaves a alone.
+    struct win* w[3];
+    for (int i = 0; i < 3; i++) {
+        wlc_phase("window %d opens at its tile's size", i);
+        w[i] = wlc_toplevel(c, 300, 200, "fenriz-test resize-sync");
+        wlc_wait_configure(w[i]);
+        const int first_w = w[i]->cfg_width, first_h = w[i]->cfg_height;
+        wlc_map(w[i], BLUE);
+        rs_settle(c, w, i + 1);
+        if (first_w <= 0 || first_w != w[i]->cfg_width || first_h != w[i]->cfg_height)
+            wlc_die(
+                "first configure was %dx%d, the tile is %dx%d", first_w, first_h, w[i]->cfg_width, w[i]->cfg_height);
+    }
+    struct win *a = w[0], *d = w[2];
+
+    wlc_phase("dragging the b/d split with d silent");
+    const int x = W * 3 / 4, y = H * 3 / 4;
+    wlc_pointer_to(c, x, y);
+    rs_settle(c, w, 3);
+    zwp_virtual_keyboard_v1_modifiers(c->vk, RS_SUPER_SHIFT, 0, 0, 0);
+    wlc_pointer_button(c, BTN_LEFT, true);
+    rs_settle(c, w, 3);
+    const int a_before = a->configures, d_before = d->configures, d_h = d->cfg_height;
+    for (int i = 1; i <= 6; i++) {
+        wlc_pointer_to(c, x, y - 5 * i);
+        wlc_pump(c, 20);
+    }
+    if (a->configures != a_before)
+        wlc_die("the tile the drag does not resize got %d configures", a->configures - a_before);
+    if (d->configures != d_before + 1)
+        wlc_die("a client that has not answered got %d sizes, expected 1", d->configures - d_before);
+
+    wlc_phase("answering gets the next size");
+    wlc_paint(d, BLUE);
+    wlc_pump(c, 50);
+    if (d->configures != d_before + 2)
+        wlc_die("answering brought %d more sizes, expected 1", d->configures - d_before - 1);
+
+    wlc_phase("a silent client is asked again after the timeout");
+    wlc_pointer_to(c, x, y - 40);
+    wlc_pump(c, 400);
+    if (d->configures < d_before + 3)
+        wlc_die("the held-back size was never sent");
+
+    wlc_phase("releasing sends the final size at once");
+    wlc_paint(d, BLUE);
+    wlc_pointer_to(c, x, y - 45);
+    wlc_pump(c, 40);
+    wlc_pointer_to(c, x, y - 50);
+    wlc_pump(c, 40);
+    wlc_pointer_button(c, BTN_LEFT, false);
+    zwp_virtual_keyboard_v1_modifiers(c->vk, 0, 0, 0, 0);
+    wlc_pump(c, 40);
+    if (abs(d->cfg_height - (d_h + 50)) > 1)
+        wlc_die("after a 50px drag d is %dpx tall, expected %d", d->cfg_height, d_h + 50);
+
+    for (int i = 2; i >= 0; i--)
+        wlc_destroy(w[i]);
+}
+
 const struct scenario scenarios[] = {
     {"popup", s_popup, "toplevel -> popup -> nested popup, grab, reposition, off-screen anchor"},
     {"layer-popup", s_layer_popup, "corner-anchored popup and submenu on a full-output layer surface"},
@@ -4023,6 +4210,9 @@ const struct scenario scenarios[] = {
     {"flip", s_flip, "flip pairs: a paired half is drawn at its own scale, before, during and after a turn"},
     {"flip-blur", s_flip_blur, "flip pairs: a blurred window's blur narrows with it through the turn"},
     {"ws-fade", s_ws_fade, "workspace switch crossfades the outgoing frame into the incoming one"},
+    {"pointer-mods", s_pointer_mods, "modifiers follow the pointer to a surface without keyboard focus"},
+    {"button-hold", s_button_hold, "a held button keeps the pointer on the pressed surface until release"},
     {"rule-geom", s_rule_geom, "windowrule size= and position= place a float by screenshot"},
+    {"resize-sync", s_resize_sync, "tiles open at size; a drag configures only what it resizes, one size at a time"},
     {NULL, NULL, NULL},
 };

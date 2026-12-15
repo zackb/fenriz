@@ -230,15 +230,25 @@ namespace fenriz::tiling {
         server.layout_dirty = true;
     }
 
+    Rect predict(Server& server, const Workspace& ws, View* focus) {
+        Rect area;
+        int gap;
+        if (!tile_area(server, ws.output, area, gap))
+            return {0, 0, 0, 0};
+        if (scrolling_ws(ws))
+            return {area.x, area.y, scrolling::col_px(server.config.column_width, area.w, gap), area.h};
+        return predict(ws.root, focus, area, gap);
+    }
+
     void arrange(Server& server, bool animate) {
-        auto apply = [&](View* view, const Rect& r, bool resize_only) {
+        auto apply = [&](View* view, const Rect& r) {
             if (view->fullscreen || view->dragging)
                 return;
             const View::Box old = view->box;
             view->box = {r.x, r.y, r.w, r.h};
             if (animate && server.config.animation_ms > 0 && old.width > 0)
                 anim_slide(view, old.x - view->box.x, old.y - view->box.y);
-            view_configure(view, resize_only); // size the client to the inner tile area (shell-agnostic)
+            view_configure(view); // size the client to the inner tile area (shell-agnostic)
         };
 
         // Lay out the workspace each output is showing, into that output's own usable area.
@@ -255,13 +265,13 @@ namespace fenriz::tiling {
                 std::vector<std::pair<View*, Rect>> boxes;
                 scrolling::place(ws.strip, area, gap, boxes);
                 for (auto& [view, r] : boxes)
-                    apply(view, r, true);
+                    apply(view, r);
             } else {
                 place(ws.root, area, gap);
                 std::vector<Node*> leaves;
                 collect_leaves(ws.root, leaves);
                 for (Node* n : leaves)
-                    apply(n->view, n->rect, false);
+                    apply(n->view, n->rect);
             }
         }
 
@@ -275,7 +285,7 @@ namespace fenriz::tiling {
                 view->box = view->flip_peer->box;
                 view_configure(view);
             }
-            // A float resize deferred its configure to here
+            // Sizes held back by a float resize or by a client still answering the last one
             if (view->configure_pending) {
                 view->configure_pending = false;
                 view_configure(view);

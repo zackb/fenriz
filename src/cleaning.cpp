@@ -4,6 +4,7 @@
 
 #include "config.hpp"
 #include "ipc.hpp"
+#include "keyboard.hpp"
 #include "server.hpp"
 #include "wlr.hpp"
 
@@ -49,6 +50,7 @@ namespace fenriz::cleaning {
 
         if (wlr_keyboard* kb = wlr_seat_get_keyboard(server.seat))
             wlr_seat_keyboard_notify_modifiers(server.seat, &kb->modifiers);
+        notify_pointer_modifiers(server);
 
         wlr_log(WLR_INFO, "fenriz: cleaning mode over");
         ipc::cleaning(server, 0, "");

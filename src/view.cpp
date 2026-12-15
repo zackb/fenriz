@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -22,7 +23,40 @@ namespace fenriz {
 
     void raise_to_tail(Server& server, View* v); // defined below; used in view_handle_map
 
+    // Whether the client's committed state covers the configure `serial` (serials wrap).
+    static bool answered(const View* view, uint32_t serial) {
+        return (int32_t)(view->toplevel->base->current.configure_serial - serial) >= 0;
+    }
+
+    // Whether the client places itself: transients/dialogs, and anything pinned to one size
+    // (it would only refuse its tile anyway).
+    static bool self_placed(View* view);
+
+    // The content size `box` leaves inside the border, within the client's limits.
+    static void content_size(const View* view, int& w, int& h);
+
     namespace {
+
+        // How long a window holds its old frame for a client that has not drawn the new size.
+        constexpr std::chrono::milliseconds SIZE_WAIT_MS{200};
+
+        // Size for the initial configure: the tile the window is about to get, so its first
+        // buffer already fits. Zero (client's choice) for a window that will float.
+        void initial_size(View* view, int& w, int& h) {
+            w = h = 0;
+            Server& server = *view->server;
+            output::Output* o = output::focused(server);
+            if (!o || o->active_ws < 0 || view->fullscreen || self_placed(view) ||
+                toplevel_drag::holds(view->toplevel) ||
+                match_rules(server.config.window_rules, view_app_id(view), view_title(view), view_tag(view)).floating)
+                return;
+            const tiling::Rect r = tiling::predict(server, server.workspaces[o->active_ws], server.focused_view);
+            if (r.w <= 0 || r.h <= 0)
+                return;
+            w = r.w;
+            h = r.h;
+            content_size(view, w, h);
+        }
 
         // Unpack a 0xRRGGBBAA color into the float[4] the scene setters take.
         // For wlr_render_color which requires R/G/B already multiplied by A
@@ -270,6 +304,11 @@ namespace fenriz {
             // Tiled windows honor our sizing; a floated one sizes itself and draws above tiles.
             if (view->floating)
                 raise_to_tail(server, view);
+            // Opened at a tile's size but floated after all: let it pick its own.
+            if (view->floating && view->float_self_sized && view->kind == View::Kind::Xdg && view->req_w > 0) {
+                view->req_w = view->req_h = 0;
+                view->pick_serial = wlr_xdg_toplevel_set_size(view->toplevel, 0, 0);
+            }
             set_tiled(view, !view->floating); // folds into the arrange configure below
             tiling::arrange(server);
             if (!no_focus)
@@ -282,6 +321,8 @@ namespace fenriz {
             (void)data;
             Server& server = *view->server;
             view->mapped = false;
+            view->waiting = view->configure_pending = view->adopt_pending = false;
+            view->drawn = {};
             // Tear down the per-window capture mirror first
             if (view->capture_scene) {
                 wlr_scene_node_destroy(&view->capture_scene->tree.node);
@@ -344,7 +385,8 @@ namespace fenriz {
             (void)data;
             // The initial commit must be answered with a configure.
             if (view->kind == View::Kind::Xdg && view->toplevel->base->initial_commit) {
-                wlr_xdg_toplevel_set_size(view->toplevel, 0, 0);
+                initial_size(view, view->req_w, view->req_h);
+                view->size_serial = wlr_xdg_toplevel_set_size(view->toplevel, view->req_w, view->req_h);
                 // Advertise tiled in the initial configure, before the client has drawn
                 // anything. (Chromium bug)
                 set_tiled(view, true);
@@ -354,10 +396,21 @@ namespace fenriz {
             // the client has responded to our last size request, so its committed geometry can be trusted
             view->acked = true;
 
-            if (view->float_self_sized || view->kind == View::Kind::Xwl)
+            const bool settled = view_settled(view);
+            if (view->waiting && settled) {
+                view->waiting = false;
+                if (view->configure_pending) { // a drag has moved on: show this step, request the next
+                    view->drawn = view->sent;
+                    view_configure(view);
+                }
+            }
+
+            if (settled && (view->float_self_sized || view->adopt_pending || view->kind == View::Kind::Xwl)) {
+                view->adopt_pending = false;
                 view_adopt_float_size(view);
-            else
+            } else {
                 place_view_nodes(view);
+            }
         }
 
         // Push title+app_id to the ext-foreign-toplevel handle. Unlike the wlr protocol's
@@ -563,29 +616,55 @@ namespace fenriz {
             wlr_xwayland_surface_close(view->xwl);
     }
 
-    void view_configure(View* view, bool if_resized) {
+    static void content_size(const View* view, int& w, int& h) {
         const int bw = view->fullscreen ? 0 : view->server->config.border_width;
-        int cw = std::max(1, view->box.width - 2 * bw);
-        int ch = std::max(1, view->box.height - 2 * bw);
+        w = std::max(1, w - 2 * bw);
+        h = std::max(1, h - 2 * bw);
         if (!view->fullscreen) {
             int min_w, min_h, max_w, max_h;
             view_min_size(view, min_w, min_h);
             view_max_size(view, max_w, max_h);
-            cw = tiling::clamp_size(cw, min_w, max_w);
-            ch = tiling::clamp_size(ch, min_h, max_h);
+            w = tiling::clamp_size(w, min_w, max_w);
+            h = tiling::clamp_size(h, min_h, max_h);
         }
-        if (if_resized && view->kind == View::Kind::Xdg && view->toplevel->scheduled.width == cw &&
-            view->toplevel->scheduled.height == ch)
+    }
+
+    void view_configure(View* view) {
+        int cw = view->box.width, ch = view->box.height;
+        content_size(view, cw, ch);
+
+        const bool xdg = view->kind == View::Kind::Xdg;
+        // A float may have resized itself since, so it is always told.
+        if (xdg && !view->floating && view->toplevel->scheduled.width == cw && view->toplevel->scheduled.height == ch) {
+            view->configure_pending = false;
             return;
-        // a genuinely new request
-        if (cw != view->req_w || ch != view->req_h) {
+        }
+
+        const bool resized = cw != view->req_w || ch != view->req_h;
+        if (resized && view->waiting && cursor::resizing()) {
+            view->configure_pending = true;
+            return;
+        }
+        view->configure_pending = false;
+
+        if (resized) {
             view->req_w = cw;
             view->req_h = ch;
             view->acked = false;
+            view->sent = view->box;
+            output::Output* o = view_output(*view->server, view);
+            if (!view->waiting && view->drawn.width > 0 && !view->fullscreen && !view->dragging && o) {
+                view->waiting = true;
+                view->wait_since = std::chrono::steady_clock::now();
+                wlr_output_schedule_frame(o->handle); // the frame loop enforces the timeout
+            }
         }
-        if (view->kind == View::Kind::Xdg) {
-            wlr_xdg_toplevel_set_size(view->toplevel, cw, ch);
+        if (xdg) {
+            const uint32_t serial = wlr_xdg_toplevel_set_size(view->toplevel, cw, ch);
+            if (resized)
+                view->size_serial = serial;
         } else {
+            const int bw = view->fullscreen ? 0 : view->server->config.border_width;
             wlr_xwayland_surface_configure(view->xwl, view->box.x + bw, view->box.y + bw, (uint16_t)cw, (uint16_t)ch);
         }
     }
@@ -869,37 +948,37 @@ namespace fenriz {
         v->pinned = !v->pinned;
     }
 
-    bool apply_window_rules(Server& server, View* view) {
-        // Auto-float toplevels the client places itself: transients/dialogs, and anything
-        // pinned to one size (it would only refuse its tile anyway).
-        bool self_placed = false;
+    static bool self_placed(View* view) {
         if (view->kind == View::Kind::Xdg) {
             const wlr_xdg_toplevel_state& st = view->toplevel->current;
-            self_placed = auto_float(st.min_width, st.max_width, st.min_height, st.max_height, view->toplevel->parent);
-        } else {
-            // X11 says the same thing through WM_TRANSIENT_FOR, _NET_WM_STATE_MODAL and the _NET_WM_WINDOW_TYPE atoms
-            static constexpr wlr_xwayland_net_wm_window_type kFloatTypes[] = {
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DIALOG,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLBAR,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_MENU,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_POPUP_MENU,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLTIP,
-                WLR_XWAYLAND_NET_WM_WINDOW_TYPE_NOTIFICATION,
-            };
-            self_placed = view->xwl->modal || view->xwl->parent;
-            for (wlr_xwayland_net_wm_window_type t : kFloatTypes)
-                self_placed = self_placed || wlr_xwayland_surface_has_window_type(view->xwl, t);
-            if (!self_placed) {
-                int min_w, min_h, max_w, max_h;
-                view_min_size(view, min_w, min_h);
-                view_max_size(view, max_w, max_h);
-                self_placed = auto_float(min_w, max_w, min_h, max_h, false);
-            }
+            return auto_float(st.min_width, st.max_width, st.min_height, st.max_height, view->toplevel->parent);
         }
-        if (self_placed) {
+        // X11 says the same thing through WM_TRANSIENT_FOR, _NET_WM_STATE_MODAL and the _NET_WM_WINDOW_TYPE atoms
+        static constexpr wlr_xwayland_net_wm_window_type kFloatTypes[] = {
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DIALOG,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_UTILITY,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLBAR,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_MENU,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_POPUP_MENU,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLTIP,
+            WLR_XWAYLAND_NET_WM_WINDOW_TYPE_NOTIFICATION,
+        };
+        bool placed = view->xwl->modal || view->xwl->parent;
+        for (wlr_xwayland_net_wm_window_type t : kFloatTypes)
+            placed = placed || wlr_xwayland_surface_has_window_type(view->xwl, t);
+        if (!placed) {
+            int min_w, min_h, max_w, max_h;
+            view_min_size(view, min_w, min_h);
+            view_max_size(view, max_w, max_h);
+            placed = auto_float(min_w, max_w, min_h, max_h, false);
+        }
+        return placed;
+    }
+
+    bool apply_window_rules(Server& server, View* view) {
+        if (self_placed(view)) {
             view->floating = true;
             view->want_center = true; // center on output like a rule-floated window
         }
@@ -932,7 +1011,11 @@ namespace fenriz {
         } else if (view->want_center) {
             center_view(server, view);
         }
-        view->want_pos = view->want_center = false;
+        // A float still to pick its own size is placed again once it has.
+        if (!view->pick_serial || answered(view, view->pick_serial)) {
+            view->want_pos = view->want_center = false;
+            view->pick_serial = 0;
+        }
     }
 
     void apply_rule_size(Server& server, View* view) {
@@ -1189,11 +1272,17 @@ namespace fenriz {
         view->grad_gen = 0;
     }
 
-    // has the client answered the last size we asked it for
-    static bool view_settled(const View* view) {
-        if (view->kind == View::Kind::Xdg)
-            return view->toplevel->base->current.configure_serial == view->toplevel->base->scheduled_serial;
-        return view->acked;
+    bool view_settled(const View* view) {
+        return view->kind == View::Kind::Xdg ? answered(view, view->size_serial) : view->acked;
+    }
+
+    void view_check_wait(View* view) {
+        if (!view->waiting || std::chrono::steady_clock::now() - view->wait_since < SIZE_WAIT_MS)
+            return;
+        view->waiting = false;
+        place_view_nodes(view);
+        if (view->configure_pending)
+            view_configure(view);
     }
 
     void place_view_nodes(View* view) {
@@ -1205,6 +1294,8 @@ namespace fenriz {
         wlr_scene_node_set_enabled(&view->scene_tree->node, vis);
         if (!vis) {
             release_gradient(view);
+            view->waiting = false;
+            view->drawn = {};
             return;
         }
 
@@ -1212,11 +1303,15 @@ namespace fenriz {
 
         // The tile, plus the (decaying) slide-animation offset. Only the position animates:
         // size is applied straight from the box (a size animation means configuring or
-        // stretching the client, both of which cost more than they're worth).
-        const View::Box tile = {view->box.x + (int)std::lround(view->anim_ox),
-                                view->box.y + (int)std::lround(view->anim_oy),
-                                view->box.width,
-                                view->box.height};
+        // stretching the client, both of which cost more than they're worth). A window whose
+        // client has not drawn its new size yet stays where it was.
+        const bool hold = view->waiting && !view->fullscreen && !view->dragging;
+        if (!hold)
+            view->drawn = {view->box.x + (int)std::lround(view->anim_ox),
+                           view->box.y + (int)std::lround(view->anim_oy),
+                           view->box.width,
+                           view->box.height};
+        const View::Box tile = view->drawn;
 
         // xdg reports a window geometry whose origin is the CSD content corner (shadow margin
         // excluded). X11 has no geometry — its buffer is the window, so it starts at 0,0.
@@ -1225,7 +1320,7 @@ namespace fenriz {
                                 : wlr_box{0, 0, view->xwl->surface->current.width, view->xwl->surface->current.height};
 
         View::Box box = tile;
-        if (!view->fullscreen && view_settled(view) && cursor::grabbed_view() != view) {
+        if (!view->fullscreen && (hold || view_settled(view)) && !(view->floating && cursor::grabbed_view() == view)) {
             const tiling::Rect f =
                 tiling::fit_content({tile.x, tile.y, tile.width, tile.height}, geo.width, geo.height, bw);
             box = {f.x, f.y, f.w, f.h};

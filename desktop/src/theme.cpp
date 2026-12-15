@@ -23,6 +23,17 @@ namespace fenriz::desktop::theme {
 
 .fenriz-background { background: transparent; }
 
+.desktop-icon { padding: 6px 4px; border-radius: 12px; }
+.desktop-icon:hover { background-color: alpha(white, 0.15); }
+.desktop-icon.selected { background-color: alpha(@fenriz_accent, 0.35); }
+.desktop-selection {
+  border: 1px solid @fenriz_accent;
+  border-radius: 4px;
+  background-color: alpha(@fenriz_accent, 0.2);
+}
+/* Sits straight on the wallpaper, so it carries its own contrast. */
+.desktop-icon label { color: white; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
+
 .fenriz-field {
   --fenriz-fill: @view_bg_color;
   border: 2px solid transparent;
@@ -142,11 +153,29 @@ window.fenriz-notify { background: transparent; }
 }
 .fenriz-notify-history list > row:hover .history-dismiss { opacity: 1; }
 
+.fenriz-launcher .launcher-pin {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 12px;
+  opacity: 0;
+  transition: opacity 150ms ease-out;
+}
+.fenriz-launcher list > row:hover .launcher-pin,
+.fenriz-launcher list > row:selected .launcher-pin { opacity: 0.5; }
+.fenriz-launcher list > row .launcher-pin.pinned { opacity: 1; }
+.fenriz-launcher list > row .launcher-pin:hover { background-image: none; background-color: alpha(currentColor, 0.2); }
+.fenriz-launcher list > row .launcher-pin.taken { opacity: 0.3; }
+
 .fenriz-background popover.menu > contents {
   min-width: 200px;
   border-radius: 12px;
   background-color: @fenriz_fill_popover;
 }
+
+/* From the text colour, which may come from the wallpaper, so a light theme's highlight cannot hide it. */
+.fenriz-background popover.menu modelbutton:hover,
+.fenriz-background popover.menu modelbutton:selected { background-color: alpha(currentColor, 0.15); }
 
 window.fenriz-shell { background: transparent; }
 

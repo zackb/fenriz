@@ -89,6 +89,7 @@ namespace fenriz {
                 return; // resent by cleaning::stop, so the client isn't left mid-chord
             wlr_seat_set_keyboard(keyboard->server->seat, keyboard->kb);
             wlr_seat_keyboard_notify_modifiers(keyboard->server->seat, &keyboard->kb->modifiers);
+            notify_pointer_modifiers(*keyboard->server);
         }
 
         // Stop any in-progress held-key repeat.
@@ -271,6 +272,13 @@ namespace fenriz {
             sync_inhibitors(*sl->server);
         }
 
+        // A client entered while a modifier is already down.
+        void on_pointer_focus_change(wl_listener* listener, void* data) {
+            SignalListener* sl = wl_container_of(listener, sl, listener);
+            (void)data;
+            notify_pointer_modifiers(*sl->server);
+        }
+
         void on_new_inhibitor(wl_listener* listener, void* data) {
             SignalListener* sl = wl_container_of(listener, sl, listener);
             (void)data;
@@ -302,6 +310,18 @@ namespace fenriz {
         return false;
     }
 
+    void notify_pointer_modifiers(Server& server) {
+        wlr_keyboard* kb = wlr_seat_get_keyboard(server.seat);
+        wlr_seat_client* client = server.seat->pointer_state.focused_client;
+        if (!kb || !client || client == server.seat->keyboard_state.focused_client)
+            return;
+        const wlr_keyboard_modifiers& m = kb->modifiers;
+        const uint32_t serial = wlr_seat_client_next_serial(client);
+        wl_resource* resource;
+        wl_resource_for_each(resource, &client->keyboards)
+            wl_keyboard_send_modifiers(resource, serial, m.depressed, m.latched, m.locked, m.group);
+    }
+
     void init_keyboard(Server& server) {
         // virtual-keyboard: wtype/ydotool/wayvnc and on-screen keyboards synthesize keys.
         server.virtual_keyboard_manager = wlr_virtual_keyboard_manager_v1_create(server.display);
@@ -319,6 +339,10 @@ namespace fenriz {
                      server.l_keyboard_focus_change,
                      server.seat->keyboard_state.events.focus_change,
                      on_keyboard_focus_change);
+        add_listener(server,
+                     server.l_pointer_focus_change,
+                     server.seat->pointer_state.events.focus_change,
+                     on_pointer_focus_change);
     }
 
     void handle_new_input(Server& server, wlr_input_device* device) {
