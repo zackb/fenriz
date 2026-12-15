@@ -55,6 +55,7 @@ struct wlc {
     struct wl_surface* enter_surface;
     int enter_sx, enter_sy;
     int enters;
+    int motion_sx, motion_sy; // last wl_pointer.motion, relative to enter_surface
     // Which surface holds the keyboard, per the last wl_keyboard.enter/leave. A client cannot
     // otherwise observe the compositor's focus routing, and it is the whole assertion for the
     // lock scenario: a locked session must not be typing into the desktop.

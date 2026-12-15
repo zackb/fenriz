@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <linux/input-event-codes.h>
+#include <set>
 #include <string>
 
 #include "keyboard.hpp"
@@ -54,6 +55,11 @@ namespace fenriz::cursor {
 
             std::string theme;
             int size = 0;
+
+            std::set<uint32_t> buttons; // held down now, whoever they went to
+            // where the press went
+            wlr_surface* held = nullptr;
+            double focus_x = 0, focus_y = 0; // layout position of the pointer focus's origin
 
             Grab grab = Grab::None;
             View* grabbed = nullptr;
@@ -356,6 +362,19 @@ namespace fenriz::cursor {
             if (hidden)
                 wlr_scene_node_set_enabled(&hidden->node, true);
 
+            // held button keeps the pointer on the surface it was pressed on
+            const bool holding = c->held && c->held == server.seat->pointer_state.focused_surface && c->held->mapped &&
+                                 !server.locked && !wlr_seat_pointer_has_grab(server.seat);
+            if (holding && surface != c->held) {
+                surface = c->held;
+                sx = lx - c->focus_x;
+                sy = ly - c->focus_y;
+                hit = nullptr; // nor does the window passed over take the keyboard
+            } else if (surface) {
+                c->focus_x = lx - sx;
+                c->focus_y = ly - sy;
+            }
+
             // Pointer focus is changing right here, and a constraint only ever applies to
             // the surface that holds it
             set_constraint(c,
@@ -459,14 +478,26 @@ namespace fenriz::cursor {
             auto* event = static_cast<wlr_pointer_button_event*>(data);
             Server& server = *c->server;
 
-            if (c->server->cleaning)
+            if (event->state == WL_POINTER_BUTTON_STATE_PRESSED)
+                c->buttons.insert(event->button);
+            else
+                c->buttons.erase(event->button);
+
+            if (c->server->cleaning) {
+                if (c->buttons.empty())
+                    c->held = nullptr;
                 return;
+            }
 
             // Pointer focus is otherwise only refreshed on motion, so a click after the scene
             // changed under a stationary cursor (popup closed, window mapped, workspace switched)
             // would forward to a stale/blank pointer focus and be dropped. Rebase first.
             if (c->grab == Grab::None)
                 process_motion(c, event->time_msec);
+
+            wlr_surface* const held = c->held;
+            if (c->buttons.empty())
+                c->held = nullptr;
 
             // Locked: forward to the seat and stop.
             if (server.locked) {
@@ -558,6 +589,16 @@ namespace fenriz::cursor {
                 }
             }
             wlr_seat_pointer_notify_button(server.seat, event->time_msec, event->button, event->state);
+
+            wlr_surface* focused = server.seat->pointer_state.focused_surface;
+            if (event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+                c->held = focused;
+            } else if (held && !c->held && held == focused) {
+                // Released away from where it was pressed: hand the pointer to what is under it.
+                double sx, sy;
+                if (scene_surface_at(server, c->cursor->x, c->cursor->y, &sx, &sy) != focused)
+                    process_motion(c, event->time_msec);
+            }
         }
 
         // True if libinput is inverting this device's scroll deltas

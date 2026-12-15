@@ -3981,6 +3981,74 @@ static void s_pointer_mods(struct wlc* c) {
     wlc_destroy(l);
 }
 
+// --- button-hold ----------------------------------------------------------------------
+// A button held down keeps the pointer on the surface it was pressed on, wherever it goes, so a
+// text selection or scrollbar drag survives leaving its window.
+
+static void s_button_hold(struct wlc* c) {
+    const int right_button = 0x111;
+    wlc_keyboard_init(c);
+    struct win* a = wlc_toplevel(c, 300, 200, "fenriz-test hold-a");
+    wlc_map(a, BLUE);
+    struct win* b = wlc_toplevel(c, 300, 200, "fenriz-test hold-b");
+    wlc_map(b, GREEN);
+    wlc_pump(c, 300);
+    wlc_paint(a, BLUE); // at the size each was given once both were tiled
+    wlc_paint(b, GREEN);
+    wlc_pump(c, 100);
+
+    const int ax = c->out_w / 4, bx = c->out_w * 3 / 4, y = c->out_h / 2;
+    wlc_pointer_to(c, bx, y);
+    wlc_pump(c, 100);
+    if (c->enter_surface != b->surface)
+        wlc_die("window b is not on the right half; nothing below is meaningful");
+    wlc_pointer_to(c, ax, y);
+    wlc_pump(c, 100);
+    if (c->enter_surface != a->surface || c->kb_focus != a->surface)
+        wlc_die("window a is not on the left half, or did not take focus");
+
+    wlc_phase("dragging from one window across another");
+    const int sx = c->enter_sx, sy = c->enter_sy, enters = c->enters;
+    wlc_pointer_button(c, BTN_LEFT, true);
+    wlc_pointer_to(c, bx, y + 10);
+    wlc_pump(c, 100);
+    if (c->enters != enters)
+        wlc_die("the pointer entered another surface with a button held");
+    if (c->motion_sx != sx + bx - ax || c->motion_sy != sy + 10)
+        wlc_die(
+            "motion outside the window is %d,%d, expected %d,%d", c->motion_sx, c->motion_sy, sx + bx - ax, sy + 10);
+    if (c->kb_focus != a->surface)
+        wlc_die("the window passed over took the keyboard");
+
+    wlc_phase("a second button going up does not end the hold");
+    wlc_pointer_button(c, right_button, true);
+    wlc_pointer_button(c, right_button, false);
+    wlc_pointer_to(c, bx, y);
+    wlc_pump(c, 100);
+    if (c->enters != enters)
+        wlc_die("releasing one of two buttons let the pointer go");
+
+    wlc_phase("the last release hands the pointer over without another motion");
+    wlc_pointer_button(c, BTN_LEFT, false);
+    wlc_pump(c, 100);
+    if (c->enter_surface != b->surface)
+        wlc_die("the window under the pointer was not entered on release");
+
+    wlc_phase("the pressed window going away frees the pointer");
+    wlc_pointer_button(c, BTN_LEFT, true);
+    wlc_pump(c, 100);
+    wlc_destroy(b);
+    wlc_pump(c, 300);
+    wlc_pointer_to(c, ax, y);
+    wlc_pump(c, 100);
+    if (c->enter_surface != a->surface)
+        wlc_die("the pointer is stuck on a destroyed window");
+    wlc_pointer_button(c, BTN_LEFT, false);
+    wlc_pump(c, 100);
+
+    wlc_destroy(a);
+}
+
 // --- rule-geom ------------------------------------------------------------------------
 // windowrule size= and position=: the float opens at the rule's size, not its own, with its
 // top-left at the rule's offset (position beats center). Checked by screenshot.
@@ -4064,6 +4132,7 @@ const struct scenario scenarios[] = {
     {"flip-blur", s_flip_blur, "flip pairs: a blurred window's blur narrows with it through the turn"},
     {"ws-fade", s_ws_fade, "workspace switch crossfades the outgoing frame into the incoming one"},
     {"pointer-mods", s_pointer_mods, "modifiers follow the pointer to a surface without keyboard focus"},
+    {"button-hold", s_button_hold, "a held button keeps the pointer on the pressed surface until release"},
     {"rule-geom", s_rule_geom, "windowrule size= and position= place a float by screenshot"},
     {NULL, NULL, NULL},
 };
