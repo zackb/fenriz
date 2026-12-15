@@ -143,8 +143,8 @@ namespace {
         assert(!Config::parse("launcher = 0\n").launcher);
         assert(Config::parse("launcher = on\n").launcher);
         assert(Config::parse("launcher = nonsense\n").launcher); // unparseable keeps the default
-        assert(Config::parse("").desktop_icons);
-        assert(!Config::parse("desktop_icons = off\n").desktop_icons);
+        assert(!Config::parse("").desktop_icons);
+        assert(Config::parse("desktop_icons = on\n").desktop_icons);
     }
 
     void test_menu_entries_keep_order() {

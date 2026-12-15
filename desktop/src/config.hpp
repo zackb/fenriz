@@ -18,7 +18,7 @@ namespace fenriz::desktop {
         std::string terminal;
         std::vector<std::pair<std::string, std::string>> menu;
         bool launcher = true;
-        bool desktop_icons = true;
+        bool desktop_icons = false;
 
         std::vector<std::pair<std::string, std::string>> plugins;
 

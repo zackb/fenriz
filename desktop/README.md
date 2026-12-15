@@ -92,6 +92,8 @@ Log Out uses `fenrizctl exit` under fenriz and falls back to
 
 ## Desktop icons
 
+Experimental and off by default. Set `desktop_icons = on` in `fenriz-desktop.conf` to enable them.
+
 The contents of `~/Desktop` (`XDG_DESKTOP_DIR`), in your icon theme, on one screen. Double click
 opens files and directories with their `mimeapps.list` default. Drag an icon to move it,
 holding `Ctrl` to snap it to a grid. Drag over empty desktop to select several, then drag any of
@@ -102,8 +104,6 @@ opened as a plain file. Links to installed applications always launch.
 
 To add an application, click its pin in the [launcher](#launcher), or press `Ctrl+D` on the selected
 row. Do it again to remove it. This only adds or removes a symlink in `~/Desktop`.
-
-`desktop_icons = off` turns the icons off.
 
 ## Wallpaper picker
 
