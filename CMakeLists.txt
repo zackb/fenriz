@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.19)
 project(fenriz VERSION 0.2.1 LANGUAGES CXX C)
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/FenrizVersion.cmake)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -169,7 +171,7 @@ target_link_libraries(fenriz PRIVATE
 )
 
 add_executable(fenrizctl src/fenrizctl.cpp)
-target_compile_definitions(fenrizctl PRIVATE FENRIZ_VERSION="${PROJECT_VERSION}")
+target_include_directories(fenrizctl PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 include(GNUInstallDirs)
 install(TARGETS fenriz fenrizctl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

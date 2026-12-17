@@ -1,11 +1,12 @@
 #include "server.hpp"
+#include "version.hpp"
 
 #include "log.hpp"
 #include "wlr.hpp"
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    if (fenriz::print_version(argc, argv, "fenriz"))
+        return 0;
 
     fenriz::log::init();
 

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "fenrizctl.hpp"
+#include "version.hpp"
 
 namespace {
 
@@ -104,14 +105,13 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (fenriz::print_version(argc, argv, "fenrizctl"))
+        return 0;
+
     std::vector<std::string> args(argv + 1, argv + argc);
 
     if (!args.empty() && (args[0] == "help" || args[0] == "-h" || args[0] == "--help")) {
         fputs(USAGE, stdout);
-        return 0;
-    }
-    if (!args.empty() && (args[0] == "--version" || args[0] == "-v")) {
-        printf("fenrizctl %s\n", FENRIZ_VERSION);
         return 0;
     }
 

@@ -14,6 +14,7 @@
 #include "spawn.hpp"
 #include "system.hpp"
 #include "theme.hpp"
+#include "version.hpp"
 #include "window.hpp"
 
 using namespace fenriz::maintenance;
@@ -134,6 +135,7 @@ namespace {
         "  --check       check for updates now and print them; installs nothing\n"
         "  --bar         run as a fenriz-bar plugin; in fenriz-desktop.conf:\n"
         "                  plugin = maintenance, fenriz-maintenance --bar\n"
+        "  -v, --version print the version\n"
         "  -h, --help    show this help\n"
         "\n"
         "Run by the system, not by hand:\n"
@@ -144,6 +146,8 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (fenriz::print_version(argc, argv, "fenriz-maintenance"))
+        return 0;
     if (argc == 2 && !strcmp(argv[1], "--check"))
         return check();
     if (argc == 2 && !strcmp(argv[1], "--background"))
