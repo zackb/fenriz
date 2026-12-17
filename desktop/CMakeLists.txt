@@ -2,6 +2,8 @@
 cmake_minimum_required(VERSION 3.19)
 project(fenriz-desktop VERSION 0.2.1 LANGUAGES CXX C)
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/FenrizVersion.cmake)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -94,7 +96,6 @@ install(FILES docs/img/fenriz-desktop-wallpaper.png
         DESTINATION ${CMAKE_INSTALL_DATADIR}/fenriz-desktop RENAME wallpaper.png)
 target_compile_definitions(fenriz-desktop PRIVATE
         FENRIZ_DESKTOP_DATADIR="${FENRIZ_DESKTOP_DATADIR}"
-        FENRIZ_DESKTOP_VERSION="${PROJECT_VERSION}"
         FENRIZ_DESKTOP_DEFAULT_CONFIG="${FENRIZ_DESKTOP_DATADIR}/fenriz-desktop.conf")
 
 ### IMPORTANT ###
@@ -167,7 +168,6 @@ target_include_directories(desktop_notify_test PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(desktop_notify_test PRIVATE PkgConfig::GTK4 PkgConfig::LAYER_SHELL PkgConfig::GIO_UNIX
                       PkgConfig::WAYLAND)
 target_compile_options(desktop_notify_test PRIVATE -UNDEBUG)
-target_compile_definitions(desktop_notify_test PRIVATE FENRIZ_DESKTOP_VERSION="${PROJECT_VERSION}")
 
 # dev tool: render a styled surface to a PNG
 add_executable(desktop_preview tools/preview.cpp src/theme.cpp src/config.cpp)

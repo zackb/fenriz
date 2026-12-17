@@ -2,6 +2,8 @@
 cmake_minimum_required(VERSION 3.19)
 project(fenriz-maintenance VERSION 0.2.1 LANGUAGES CXX C)
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/FenrizVersion.cmake)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -56,7 +58,7 @@ set(WINDOW_SRC
 )
 
 add_executable(fenriz-maintenance src/main.cpp ${WINDOW_SRC})
-target_include_directories(fenriz-maintenance PRIVATE ${DESKTOP_SRC})
+target_include_directories(fenriz-maintenance PRIVATE ${DESKTOP_SRC} ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(fenriz-maintenance PRIVATE maintenance PkgConfig::GTK4)
 
 # dev tool: the window with made-up data

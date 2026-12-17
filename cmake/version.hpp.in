@@ -1,0 +1,18 @@
+#pragma once
+
+#include <cstdio>
+#include <cstring>
+
+#define FENRIZ_VERSION "@FENRIZ_VERSION@"
+
+namespace fenriz {
+
+    // Prints "<name> <version>" when argv[1] is --version or -v.
+    inline bool print_version(int argc, char** argv, const char* name) {
+        if (argc < 2 || (strcmp(argv[1], "--version") && strcmp(argv[1], "-v")))
+            return false;
+        printf("%s %s\n", name, FENRIZ_VERSION);
+        return true;
+    }
+
+} // namespace fenriz

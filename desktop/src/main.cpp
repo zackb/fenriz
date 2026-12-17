@@ -23,6 +23,7 @@
 #include "power.hpp"
 #include "screensaver.hpp"
 #include "theme.hpp"
+#include "version.hpp"
 #include "volume.hpp"
 #include "wallpaper_picker.hpp"
 
@@ -371,6 +372,9 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (fenriz::print_version(argc, argv, "fenriz-desktop"))
+        return 0;
+
     Session session;
     GtkApplication* app = gtk_application_new("dev.fenriz.Desktop", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_object_set_data(G_OBJECT(app), "session", &session);

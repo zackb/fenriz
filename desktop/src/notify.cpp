@@ -1,4 +1,5 @@
 #include "notify.hpp"
+#include "version.hpp"
 
 #include <gtk/gtk.h>
 
@@ -390,7 +391,7 @@ namespace fenriz::desktop {
             g_dbus_method_invocation_return_value(invocation, g_variant_new("(^as)", CAPABILITIES));
         } else if (g_strcmp0(method, "GetServerInformation") == 0) {
             g_dbus_method_invocation_return_value(
-                invocation, g_variant_new("(ssss)", "fenriz-desktop", "fenriz", FENRIZ_DESKTOP_VERSION, "1.2"));
+                invocation, g_variant_new("(ssss)", "fenriz-desktop", "fenriz", FENRIZ_VERSION, "1.2"));
         } else {
             g_dbus_method_invocation_return_error_literal(
                 invocation, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD, "no such method");

@@ -32,6 +32,7 @@
 #include "tray.hpp"
 #include "tray_ui.hpp"
 #include "upower.hpp"
+#include "version.hpp"
 #include "wifi_ui.hpp"
 
 namespace {
@@ -293,6 +294,9 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (fenriz::print_version(argc, argv, "fenriz-bar"))
+        return 0;
+
     Session session;
     GtkApplication* app = gtk_application_new("dev.fenriz.Bar", G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(app, "command-line", G_CALLBACK(on_command_line), &session);
