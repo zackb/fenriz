@@ -1,6 +1,6 @@
 # fenriz-bar standalone. Shares fenriz-desktop's config, theme, blur and log by compiling its sources directly (HACK, TODO).
 cmake_minimum_required(VERSION 3.19)
-project(fenriz-bar VERSION 0.2.1 LANGUAGES CXX C)
+project(fenriz-bar VERSION 0.2.2 LANGUAGES CXX C)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/FenrizVersion.cmake)
 

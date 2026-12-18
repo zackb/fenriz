@@ -1,6 +1,6 @@
 # fenriz-maintenance standalone. Shares fenriz-desktop's config, theme and log by compiling its sources, as bar does.
 cmake_minimum_required(VERSION 3.19)
-project(fenriz-maintenance VERSION 0.2.1 LANGUAGES CXX C)
+project(fenriz-maintenance VERSION 0.2.2 LANGUAGES CXX C)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/FenrizVersion.cmake)
 

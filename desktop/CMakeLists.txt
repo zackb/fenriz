@@ -1,6 +1,6 @@
 # fenriz-desktop standalone. The root fenriz CMakeLists deliberately does not add_subdirectory()
 cmake_minimum_required(VERSION 3.19)
-project(fenriz-desktop VERSION 0.2.1 LANGUAGES CXX C)
+project(fenriz-desktop VERSION 0.2.2 LANGUAGES CXX C)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/FenrizVersion.cmake)
 
