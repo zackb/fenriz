@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -203,6 +204,7 @@ namespace fenriz::maintenance {
             std::string current = {};
             std::vector<std::string> failures = {};
             bool denied = false;
+            size_t done = 0;
 
             std::string name(FlatpakTransactionOperation* op) const {
                 const std::string ref = flatpak_transaction_operation_get_ref(op);
@@ -245,6 +247,8 @@ namespace fenriz::maintenance {
             g_signal_connect(progress, "changed", G_CALLBACK(on_progress), run);
         }
 
+        void on_done(FlatpakTransaction*, FlatpakTransactionOperation*, const char*, int, Run* run) { run->done++; }
+
         // TRUE carries on with the rest.
         gboolean on_error(FlatpakTransaction*,
                           FlatpakTransactionOperation* op,
@@ -283,6 +287,7 @@ namespace fenriz::maintenance {
             }
             g_signal_connect(transaction, "ready", G_CALLBACK(on_ready), &run);
             g_signal_connect(transaction, "new-operation", G_CALLBACK(on_operation), &run);
+            g_signal_connect(transaction, "operation-done", G_CALLBACK(on_done), &run);
             g_signal_connect(transaction, "operation-error", G_CALLBACK(on_error), &run);
             const bool ok =
                 flatpak_transaction_is_empty(transaction) || flatpak_transaction_run(transaction, run.token, &err);
@@ -329,14 +334,14 @@ namespace fenriz::maintenance {
             return refs;
         }
 
-        bool is_unused(FlatpakInstallation* installation, const Item& item) {
+        std::set<std::string> unused_ids(FlatpakInstallation* installation) {
+            std::set<std::string> ids;
             g_autoptr(GPtrArray) refs = list_unused(installation);
             for (guint i = 0; i < refs->len; i++) {
                 g_autofree char* id = flatpak_ref_format_ref(static_cast<FlatpakRef*>(refs->pdata[i]));
-                if (item.id == id)
-                    return true;
+                ids.insert(id);
             }
-            return false;
+            return ids;
         }
 
         void transact(const std::vector<Item>& items, Observer& observer, bool remove) {
@@ -345,9 +350,10 @@ namespace fenriz::maintenance {
             size_t found = 0;
             for (guint i = 0; i < installations.list->len; i++) {
                 auto* installation = static_cast<FlatpakInstallation*>(installations.list->pdata[i]);
+                const std::set<std::string> unused = remove ? unused_ids(installation) : std::set<std::string>{};
                 std::vector<Item> here;
                 std::ranges::copy_if(items, std::back_inserter(here), [&](const Item& item) {
-                    return holds(installation, item) && (!remove || is_unused(installation, item));
+                    return holds(installation, item) && (!remove || unused.contains(item.id));
                 });
                 found += here.size();
                 if (!here.empty())
@@ -364,27 +370,40 @@ namespace fenriz::maintenance {
             g_autoptr(GCancellable) token = g_cancellable_new();
             observer.stoppable(token);
             std::vector<std::string> failures;
+            size_t done = 0;
+            bool denied = false;
             double base = 0;
             for (const auto& [installation, here] : work) {
                 const double share = static_cast<double>(here.size()) / static_cast<double>(found);
                 Run run{observer, token, {}, base, share, remove ? "Removing" : "Updating"};
+                // One installation that fails or is refused does not keep the others from their updates.
                 try {
                     if (!remove)
                         require_network(installation, token); // without one, libflatpak blames a missing runtime
-                } catch (const std::runtime_error&) {
+                    run_transaction(installation, here, add, run);
+                } catch (const Declined&) {
+                    denied = true;
+                } catch (const std::runtime_error& e) {
                     if (g_cancellable_is_cancelled(token))
                         throw Stopped{};
-                    throw;
+                    failures.emplace_back(e.what());
                 }
-                run_transaction(installation, here, add, run);
+                done += run.done;
                 failures.insert(failures.end(), run.failures.begin(), run.failures.end());
                 base += share;
             }
+            if (denied && !done && failures.empty())
+                throw Declined{};
+            if (denied)
+                observer.follow_up(remove ? "Some runtimes were not removed, because permission was refused."
+                                          : "Some apps were not updated, because permission was refused.");
             if (failures.empty())
                 return;
             std::string what;
             for (const std::string& f : failures)
                 what += (what.empty() ? "" : "\n") + f;
+            if (done)
+                throw PartlyDone(what);
             throw std::runtime_error(what);
         }
 

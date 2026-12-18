@@ -135,6 +135,107 @@ def test_one_fails():
     assert w.version("bad") == "1-1" and w.version("good") == "2-1"
 
 
+def test_change_without_a_new_version():
+    """What changed between two commits of the installed version is not on this computer yet."""
+    a = Aur()
+    a.install(a.world.package("app", "1-1"))
+    a.commit("app", "1")
+    a.commit("app", "1", "pkgdesc=x", package="  echo sneaky")
+    a.commit("app", "2", "pkgdesc=x", package="  echo sneaky")
+    out = a.update(("app", "1-1"))
+    assert "changes app 0 The build instructions changed." in out and "+  echo sneaky" in out, out
+
+
+def test_git_config():
+    a = Aur()
+    a.install(a.world.package("app", "1-1"))
+    a.commit("app", "1")
+    a.commit("app", "2")
+    config = a.world.dir / "gitconfig"
+    config.write_text("[diff]\nnoprefix = true\n")
+    a.env["GIT_CONFIG_GLOBAL"] = str(config)
+    assert "changes app 1 Only the version changed." in (out := a.update(("app", "1-1"))), out
+
+
+def test_write_protected_leftovers():
+    """Go protects the folders it downloads modules into."""
+    protect = '  mkdir -p "$srcdir/mod/x"; touch "$srcdir/mod/x/f"; chmod a-w "$srcdir/mod/x"'
+    a = Aur()
+    a.install(a.world.package("app", "1-1"))
+    checkout = a.world.dir / "cache/fenriz/maintenance/aur/app"
+    clean = [".SRCINFO", ".git", "PKGBUILD"]
+    a.commit("app", "2", package=protect + "; false")
+    out = a.update(("app", "1-1"))
+    assert "result 1 app: It could not be built" in out, out
+    assert sorted(p.name for p in checkout.iterdir()) == clean
+    # Left by a run that was killed.
+    (checkout / "src/mod").mkdir(parents=True)
+    (checkout / "src/mod/f").touch()
+    (checkout / "src/mod").chmod(0o555)
+    a.commit("app", "3", package=protect)
+    out = a.update(("app", "1-1"))
+    assert out.splitlines()[-1] == "result 0 " and a.world.version("app") == "3-1", out
+    assert sorted(p.name for p in checkout.iterdir()) == clean
+
+
+def test_build_leaves_a_daemon():
+    a = Aur()
+    a.install(a.world.package("app", "1-1"))
+    a.commit("app", "2", package="  sleep 41.4159 & setsid sleep 41.4159 &")
+    start = time.monotonic()
+    out = a.update(("app", "1-1"))
+    assert out.splitlines()[-1] == "result 0 " and a.world.version("app") == "2-1", out
+    assert time.monotonic() - start < 25
+
+
+def test_order():
+    a = Aur()
+    w = a.world
+    a.install(w.package("app", "1-1"), w.package("lib", "1-1"))
+    for name in ("app", "lib"):
+        a.commit(name, "2", "depends=(lib)" if name == "app" else "")
+    out = a.update(("app", "1-1"), ("lib", "1-1"))
+    assert 0 < out.find("Making package: lib") < out.find("Making package: app"), out
+
+
+def test_circle():
+    a = Aur()
+    w = a.world
+    a.install(w.package("one", "1-1"), w.package("two", "1-1"))
+    w.publish(w.package("tool", "1-1"))
+    run("sh", "-c", a.inside(f"pacman -Sy --config {w.conf}"))
+    a.commit("one", "2", "depends=(two)\nmakedepends=(tool)")
+    a.commit("two", "2", "depends=(one)")
+    out = a.update(("one", "1-1"), ("two", "1-1"))
+    assert out.splitlines()[-1] == "result 0 " and w.version("one") == "2-1" and w.version("two") == "2-1", out
+
+
+def test_damaged_checkout():
+    a = Aur()
+    a.install(a.world.package("app", "1-1"))
+    a.commit("app", "2")
+    git = a.world.dir / "cache/fenriz/maintenance/aur/app/.git"
+    assert "result 0" in a.update(("app", "1-1"))
+    (git / "index.lock").touch()
+    a.commit("app", "3")
+    assert "result 0" in (out := a.update(("app", "2-1"))) and a.world.version("app") == "3-1", out
+    for path in git.rglob("*"):
+        if path.is_file() and "objects" in path.parts:
+            path.chmod(0o644)
+            path.write_bytes(b"")
+    a.commit("app", "4")
+    assert "result 0" in (out := a.update(("app", "3-1"))) and a.world.version("app") == "4-1", out
+
+
+def test_says_what_it_is_doing():
+    a = Aur()
+    a.install(a.world.package("app", "1-1"))
+    a.commit("app", "2", package="  printf '10%%\\r50%%\\r100%%\\n'")
+    out = a.update(("app", "1-1")).splitlines()
+    assert any(l.endswith("% Building app: Starting package()") for l in out), out
+    assert "log 100%" in out, out
+
+
 def test_cancel_while_building():
     a = Aur()
     w = a.world

@@ -10,3 +10,5 @@ IOSchedulingClass=idle
 RestartForceExitStatus=75
 SuccessExitStatus=75
 RestartSec=15min
+# a check that hangs would keep the window waiting
+TimeoutStartSec=30min

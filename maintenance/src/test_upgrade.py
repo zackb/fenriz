@@ -85,17 +85,17 @@ class World:
     def locked(self):
         return (self.db / "db.lck").exists()
 
-    def upgrade(self, approved=(), answer=1, on=None):
-        return Upgrade(self, approved, answer, on)
+    def upgrade(self, approved=(), answer=1, on=None, env=None):
+        return Upgrade(self, approved, answer, on, env)
 
 
 class Upgrade:
     """Plays the window. `on` is called with every message, and may act on it."""
 
-    def __init__(self, world, approved, answer, on):
+    def __init__(self, world, approved, answer, on, env):
         self.messages = []
         self.process = p = subprocess.Popen(
-            [DRIVER, "serve", world.conf], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            [DRIVER, "serve", world.conf], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
         )
         self.send(type="upgrade", approved=[{"name": n, "new": v} for n, v in approved])
         for line in p.stdout:
@@ -153,6 +153,16 @@ def test_upgrade():
 
     again = w.upgrade()
     assert again.result == ("done", "") and not again.texts("question")
+
+
+def test_file_names_outside_ascii():
+    for locale in ("C", "en_US.UTF-8"):  # pkexec passes on the user's
+        w = World()
+        w.install(w.package("a", "1-1"))
+        w.publish(w.package("a", "2-1", files={"opt/\u00defoo": "2"}))
+        u = w.upgrade([("a", "2-1")], env=dict(os.environ, LC_ALL=locale))
+        assert u.result == ("done", ""), (locale, u.messages)
+        assert w.version("a") == "2-1" and w.read("opt/\u00defoo") == "2", locale
 
 
 def test_unreviewed_change():

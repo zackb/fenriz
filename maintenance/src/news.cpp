@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 #include "check.hpp"
 #include "http.hpp"
@@ -68,15 +70,22 @@ namespace fenriz::maintenance {
     }
 
     int64_t last_upgrade(const std::string& log) {
-        const size_t at = log.rfind("starting full system upgrade");
-        if (at == std::string::npos)
+        std::string_view started, completed;
+        for (size_t at = 0; at < log.size();) {
+            const size_t end = std::min(log.find('\n', at), log.size());
+            const std::string_view line = std::string_view(log).substr(at, end - at);
+            at = end + 1;
+            if (line.ends_with("starting full system upgrade"))
+                started = line;
+            else if (line.find("[PACMAN] Running '") != std::string_view::npos)
+                started = {}; // the one before was called off
+            else if (line.ends_with("[ALPM] transaction completed") && !started.empty())
+                completed = std::exchange(started, {});
+        }
+        const size_t close = completed.find(']');
+        if (!completed.starts_with('[') || close == std::string_view::npos)
             return 0;
-        size_t line = log.rfind('\n', at);
-        line = line == std::string::npos ? 0 : line + 1;
-        const size_t close = log.find(']', line);
-        if (log[line] != '[' || close == std::string::npos || close > at)
-            return 0;
-        GDateTime* when = g_date_time_new_from_iso8601(log.substr(line + 1, close - line - 1).c_str(), nullptr);
+        GDateTime* when = g_date_time_new_from_iso8601(std::string(completed.substr(1, close - 1)).c_str(), nullptr);
         if (!when)
             return 0;
         const int64_t seconds = g_date_time_to_unix(when);

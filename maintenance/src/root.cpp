@@ -4,10 +4,13 @@
 #include <gio/gunixinputstream.h>
 #include <gio/gunixoutputstream.h>
 #include <json-glib/json-glib.h>
+#include <langinfo.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <clocale>
 #include <condition_variable>
 #include <csignal>
 #include <cstring>
@@ -275,6 +278,10 @@ namespace fenriz::maintenance {
     int serve_root(const std::function<PacmanConfig()>& config) {
         // A group of our own: what the terminal or the window's group is sent does not reach us or our children.
         setsid();
+        umask(022);
+        // libarchive refuses packages with file names that the locale cannot express.
+        if (!setlocale(LC_CTYPE, "") || strcmp(nl_langinfo(CODESET), "UTF-8") != 0)
+            setlocale(LC_CTYPE, "C.UTF-8");
 
         // Hooks and install scripts must not find the window on their stdin or stdout.
         const int in = fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 3), out = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 3);

@@ -40,7 +40,7 @@ namespace fenriz::maintenance {
         // Shows what is cached and refreshes it if it is stale.
         void present();
         void show_review();
-        void show_disk();
+        void show_disk(bool keep_ticks = false);
         // Installs what is ticked on the review page.
         void start_update();
 
@@ -69,9 +69,6 @@ namespace fenriz::maintenance {
         void update_firmware();
         void update_disk();
         void update_system();
-        // What removing this would free, in bytes.
-        int64_t reclaimable(const std::string& id) const;
-        bool can_clean(const std::string& id) const;
         GtkWidget* build_disk();
         void update_disk_selection();
         void start_cleanup();
@@ -93,6 +90,11 @@ namespace fenriz::maintenance {
         std::vector<Item> installable(const std::string& id);
         void run(const std::vector<Step>& steps, const char* title);
         void show_page(const char* name);
+        std::string page() const;
+        // The page that is showing offers something other than what is known now.
+        bool review_outdated() const;
+        // The user is looking at something else.
+        bool unattended() const;
         void ask(const Question& question, std::function<void(int)> answer);
         void answer(int choice);
         void stoppable(GCancellable* token);
@@ -107,6 +109,10 @@ namespace fenriz::maintenance {
         Backend backend_;
         Status status_;
         Cleanup cleanup_;
+        // What the review and disk pages list. Only this is installed or removed, whatever a check finds meanwhile.
+        Status reviewed_;
+        Cleanup offered_;
+        std::vector<Item> aur_seen_; // the AUR updates whose changes the review page could show
         Background background_ = Background::NotInstalled;
         bool busy_ = false;     // a worker is running
         bool checking_ = false; // and it is asking the network

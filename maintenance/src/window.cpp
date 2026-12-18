@@ -37,6 +37,21 @@ namespace fenriz::maintenance {
             return text;
         }
 
+        // What removing this would free, in bytes.
+        int64_t reclaimable(const Cleanup& c, const std::string& id) {
+            return id == DOWNLOADS     ? c.old_packages.size
+                   : id == BUILD_FILES ? c.build_files.size
+                   : id == RUNTIMES    ? c.runtimes_size
+                                       : c.orphans_size;
+        }
+
+        bool can_clean(const Cleanup& c, const std::string& id) {
+            return id == DOWNLOADS     ? !c.old_packages.files.empty() || !c.old_packages.abandoned.empty()
+                   : id == BUILD_FILES ? !c.build_files.dirs.empty()
+                   : id == RUNTIMES    ? !c.runtimes.empty()
+                                       : !c.orphans.empty();
+        }
+
         std::string changes_key(const Item& item) { return item.base + " " + item.new_version; }
 
         GtkWidget* small_button(const char* text) {
@@ -90,6 +105,27 @@ namespace fenriz::maintenance {
         void clear(GtkWidget* box) {
             while (GtkWidget* child = gtk_widget_get_first_child(box))
                 gtk_box_remove(GTK_BOX(box), child);
+        }
+
+        // For filling a page again: that scrolls it to the top, and this takes it back once the new rows have their
+        // size.
+        void keep_scroll(GtkWidget* content) {
+            GtkWidget* scrolled = gtk_widget_get_ancestor(content, GTK_TYPE_SCROLLED_WINDOW);
+            struct Place {
+                double value;
+                int frames = 0;
+            };
+            gtk_widget_add_tick_callback(
+                scrolled,
+                [](GtkWidget* w, GdkFrameClock*, gpointer data) -> gboolean {
+                    auto* place = static_cast<Place*>(data);
+                    if (++place->frames < 2) // rows are measured after the first
+                        return G_SOURCE_CONTINUE;
+                    gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(w)), place->value);
+                    return G_SOURCE_REMOVE;
+                },
+                new Place{gtk_adjustment_get_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scrolled)))},
+                [](gpointer data) { delete static_cast<Place*>(data); });
         }
 
         std::string count(size_t n, const char* one, const char* many) {
@@ -467,7 +503,9 @@ namespace fenriz::maintenance {
         update_system();
         gtk_widget_set_visible(review_button_, status_.updates() + status_.firmware() > 0);
         gtk_widget_set_visible(run_restart_, !updating_ && backend_.restart_required(status_));
-        if (!checks_.empty())
+        if (review_outdated())
+            fill_review(true);
+        else if (!checks_.empty())
             update_selection();
     }
 
@@ -528,28 +566,14 @@ namespace fenriz::maintenance {
             set_section(firmware_, source.state == State::Ok ? "Up to date" : "", "maintenance-dim");
     }
 
-    int64_t Window::reclaimable(const std::string& id) const {
-        return id == DOWNLOADS     ? cleanup_.old_packages.size
-               : id == BUILD_FILES ? cleanup_.build_files.size
-               : id == RUNTIMES    ? cleanup_.runtimes_size
-                                   : cleanup_.orphans_size;
-    }
-
-    bool Window::can_clean(const std::string& id) const {
-        return id == DOWNLOADS     ? !cleanup_.old_packages.files.empty() || !cleanup_.old_packages.abandoned.empty()
-               : id == BUILD_FILES ? !cleanup_.build_files.dirs.empty()
-               : id == RUNTIMES    ? !cleanup_.runtimes.empty()
-                                   : !cleanup_.orphans.empty();
-    }
-
     void Window::update_disk() {
         clear(disk_.rows);
         int64_t total = 0;
         for (const auto& [id, name] : CLEANUPS)
-            if (can_clean(id)) {
-                total += reclaimable(id);
+            if (can_clean(cleanup_, id)) {
+                total += reclaimable(cleanup_, id);
                 gtk_box_append(GTK_BOX(disk_.rows),
-                               row(label(name), nullptr, label(bytes(reclaimable(id)), "maintenance-count")));
+                               row(label(name), nullptr, label(bytes(reclaimable(cleanup_, id)), "maintenance-count")));
             }
         const bool any = gtk_widget_get_first_child(disk_.rows);
         if (any) {
@@ -562,7 +586,9 @@ namespace fenriz::maintenance {
         }
         gtk_widget_set_visible(disk_.box, any);
         set_section(disk_, bytes(total) + " can be freed", "maintenance-dim");
-        if (!disk_checks_.empty())
+        if (page() == "disk" && offered_ != cleanup_)
+            show_disk(true);
+        else if (!disk_checks_.empty())
             update_disk_selection();
     }
 
@@ -583,17 +609,26 @@ namespace fenriz::maintenance {
         return page;
     }
 
-    void Window::show_disk() {
+    void Window::show_disk(bool keep_ticks) {
+        std::map<std::string, bool> ticked;
+        for (const auto& [id, check] : disk_checks_)
+            if (keep_ticks && (id != ORPHANS || offered_.orphans == cleanup_.orphans)) // those are chosen by name
+                ticked[id] = gtk_check_button_get_active(GTK_CHECK_BUTTON(check));
+        offered_ = cleanup_;
+        if (keep_ticks)
+            keep_scroll(cleanups_);
         clear(cleanups_);
         disk_checks_.clear();
-        const auto group = [this](const char* id, const char* note, const std::vector<std::string>& names) {
-            if (!can_clean(id))
+        const auto group = [&](const char* id, const char* note, const std::vector<std::string>& names) {
+            if (!can_clean(offered_, id))
                 return;
             GtkWidget* box = card(cleanups_);
             const char* name = std::ranges::find_if(CLEANUPS, [id](const Label& l) { return l.id == id; })->name;
-            GtkWidget* check = check_header(box, name, bytes(reclaimable(id)));
+            GtkWidget* check = check_header(box, name, bytes(reclaimable(offered_, id)));
             // Unused packages can include tools that are in daily use, so those are for the user to pick.
-            gtk_check_button_set_active(GTK_CHECK_BUTTON(check), id != std::string(ORPHANS));
+            const auto was = ticked.find(id);
+            gtk_check_button_set_active(GTK_CHECK_BUTTON(check),
+                                        was != ticked.end() ? was->second : id != std::string(ORPHANS));
             g_signal_connect_swapped(
                 check, "toggled", G_CALLBACK(+[](Window* w) { w->update_disk_selection(); }), this);
             disk_checks_[id] = check;
@@ -602,7 +637,7 @@ namespace fenriz::maintenance {
                 gtk_box_append(GTK_BOX(box), wrapped(joined(names, ", "), "maintenance-notes"));
         };
         std::vector<std::string> runtimes;
-        for (const Item& item : cleanup_.runtimes)
+        for (const Item& item : offered_.runtimes)
             runtimes.push_back(item.name);
         group(
             DOWNLOADS,
@@ -614,9 +649,9 @@ namespace fenriz::maintenance {
         group(RUNTIMES, "No installed app needs these.", runtimes);
         group(ORPHANS,
               "Installed for other packages that no longer need them. Leave this off if you use any of them yourself.",
-              cleanup_.orphans);
+              offered_.orphans);
         update_disk_selection();
-        show_page("disk");
+        show_page(disk_checks_.empty() ? "main" : "disk");
     }
 
     void Window::update_disk_selection() {
@@ -624,7 +659,7 @@ namespace fenriz::maintenance {
         bool any = false;
         for (const auto& [id, check] : disk_checks_)
             if (gtk_check_button_get_active(GTK_CHECK_BUTTON(check))) {
-                total += reclaimable(id);
+                total += reclaimable(offered_, id);
                 any = true;
             }
         gtk_button_set_label(GTK_BUTTON(reclaim_), any ? ("Free up " + bytes(total)).c_str() : "Free up space");
@@ -639,9 +674,9 @@ namespace fenriz::maintenance {
                 continue;
             Step step{id, {}};
             if (step.id == RUNTIMES)
-                step.items = cleanup_.runtimes;
+                step.items = offered_.runtimes;
             if (step.id == ORPHANS)
-                for (const std::string& package : cleanup_.orphans)
+                for (const std::string& package : offered_.orphans)
                     step.items.push_back({.id = package, .name = package});
             steps.push_back(std::move(step));
         }
@@ -694,12 +729,25 @@ namespace fenriz::maintenance {
         gtk_widget_set_visible(reload_, page == "main");
     }
 
+    std::string Window::page() const { return gtk_stack_get_visible_child_name(GTK_STACK(stack_)); }
+
     void Window::show_main() { show_page("main"); }
 
-    void Window::go_back() {
-        const char* page = gtk_stack_get_visible_child_name(GTK_STACK(stack_));
-        show_page(std::string(page) == "changes" ? "review" : "main");
+    void Window::go_back() { show_page(page() == "changes" ? "review" : "main"); }
+
+    bool Window::review_outdated() const {
+        if (page() != "review" && page() != "changes")
+            return false;
+        const auto items = [](const Status& s, const char* id) {
+            const auto it = s.sources.find(id);
+            return it == s.sources.end() ? std::vector<Item>{} : it->second.items;
+        };
+        return reviewed_.news != status_.news || std::ranges::any_of(SOURCES, [&](const Label& l) {
+                   return items(reviewed_, l.id) != items(status_, l.id);
+               });
     }
+
+    bool Window::unattended() const { return closing_ || !gtk_window_is_active(GTK_WINDOW(window_)); }
 
     void Window::show_review() {
         fill_review(false);
@@ -732,14 +780,20 @@ namespace fenriz::maintenance {
         if (!keep_ticks) // another try for what could not be fetched
             std::erase_if(changes_, [](const auto& c) { return c.second.commit.empty(); });
         for (const auto& [id, check] : checks_)
-            ticked[id] = gtk_check_button_get_active(GTK_CHECK_BUTTON(check));
+            if (keep_ticks && gtk_widget_get_sensitive(check)) // else there was nothing to tick
+                ticked[id] = gtk_check_button_get_active(GTK_CHECK_BUTTON(check));
+        const std::vector<Item> seen = std::exchange(aur_seen_, {});
+        reviewed_ = status_;
+        aur_seen_ = installable(AUR);
+        if (keep_ticks)
+            keep_scroll(review_);
         clear(review_);
         checks_.clear();
 
-        if (!status_.news.empty()) {
+        if (!reviewed_.news.empty()) {
             GtkWidget* box = card(review_);
             gtk_box_append(GTK_BOX(box), label("Read before updating", "maintenance-title"));
-            for (const News& n : status_.news) {
+            for (const News& n : reviewed_.news) {
                 GtkWidget* link = gtk_link_button_new_with_label(n.link.c_str(), n.title.c_str());
                 gtk_widget_add_css_class(link, "maintenance-link");
                 GtkWidget* text = gtk_button_get_child(GTK_BUTTON(link));
@@ -750,7 +804,7 @@ namespace fenriz::maintenance {
         }
 
         auto group = [&](const char* id, const char* name, const char* note, bool selected) {
-            std::vector<Item> items = status_.sources[id].items;
+            std::vector<Item> items = reviewed_.sources[id].items;
             if (items.empty())
                 return;
             // Removals first: they are what a reader must not miss.
@@ -758,8 +812,9 @@ namespace fenriz::maintenance {
             GtkWidget* box = card(review_);
             GtkWidget* check = check_header(box, name, std::to_string(items.size()));
             const bool can = !installable(id).empty();
-            if (const auto was = ticked.find(id); keep_ticks && was != ticked.end() && std::string(id) != AUR)
-                selected = was->second;
+            // A tick does not carry over to build scripts that came up since and are worth reading.
+            if (const auto was = ticked.find(id); was != ticked.end())
+                selected = was->second && (std::string(id) != AUR || selected || seen == aur_seen_);
             gtk_check_button_set_active(GTK_CHECK_BUTTON(check), selected && can);
             gtk_widget_set_sensitive(check, can);
             g_signal_connect_swapped(check, "toggled", G_CALLBACK(+[](Window* w) { w->update_selection(); }), this);
@@ -777,7 +832,7 @@ namespace fenriz::maintenance {
             }
         };
         // Nothing is ticked for the user that is worth reading first.
-        const std::vector<Item>& aur = status_.sources[AUR].items;
+        const std::vector<Item>& aur = reviewed_.sources[AUR].items;
         const bool routine = std::ranges::all_of(aur, [this](const Item& item) {
             const Changes* c = changes_of(item);
             return c && c->routine;
@@ -794,6 +849,8 @@ namespace fenriz::maintenance {
               false);
         update_selection();
         load_changes();
+        if (checks_.empty() && page() == "review")
+            show_main();
     }
 
     GtkWidget* Window::changes_row(const Item& item) {
@@ -821,7 +878,7 @@ namespace fenriz::maintenance {
 
     void Window::load_changes() {
         std::vector<Item> wanted;
-        std::ranges::copy_if(status_.sources[AUR].items, std::back_inserter(wanted), [this](const Item& item) {
+        std::ranges::copy_if(reviewed_.sources[AUR].items, std::back_inserter(wanted), [this](const Item& item) {
             return !changes_of(item);
         });
         // A run may be using the same files.
@@ -834,15 +891,14 @@ namespace fenriz::maintenance {
                 for (const Item& item : wanted)
                     if (const auto it = changes.find(item.base); it != changes.end())
                         changes_[changes_key(item)] = it->second;
-                const char* page = gtk_stack_get_visible_child_name(GTK_STACK(stack_));
-                if (std::string(page) == "review")
+                if (page() == "review" || page() == "changes")
                     fill_review(true);
             });
         }).detach();
     }
 
     std::vector<Item> Window::installable(const std::string& id) {
-        std::vector<Item> items = status_.sources[id].items;
+        std::vector<Item> items = reviewed_.sources[id].items;
         if (id != AUR)
             return items;
         for (Item& item : items)
@@ -1067,15 +1123,15 @@ namespace fenriz::maintenance {
         const auto outcome = [&results](Result::Outcome o) {
             return std::ranges::count_if(results, [o](const Result& r) { return r.outcome == o; });
         };
-        const bool done = outcome(Result::Done) > 0;
+        const bool done = outcome(Result::Done) > 0 || std::ranges::any_of(results, &Result::partly);
         const bool cleanup = std::ranges::any_of(results, [](const Result& r) { return is_cleanup(r.id); });
         int64_t freed = 0;
         for (const Result& r : results)
             if (cleanup && r.outcome == Result::Done)
-                freed += reclaimable(r.id); // as it was before the run
+                freed += reclaimable(offered_, r.id); // as it was before the run
         std::string title = "Updates installed";
         if (cleanup)
-            title = done                      ? "Freed up " + bytes(freed)
+            title = freed || done             ? "Freed up " + bytes(freed)
                     : outcome(Result::Failed) ? "Cleaning up failed"
                                               : "Nothing was removed";
         else if (outcome(Result::Failed))
@@ -1097,10 +1153,11 @@ namespace fenriz::maintenance {
             GtkWidget* card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
             gtk_widget_add_css_class(card, "maintenance-section");
             gtk_widget_add_css_class(card, "maintenance-group");
-            GtkWidget* value = r.outcome == Result::Done
-                                   ? label(cleanup ? bytes(reclaimable(r.id)) : "Installed", "maintenance-dim")
-                               : r.outcome == Result::Failed ? label("Failed", "maintenance-alert")
-                                                             : label("Skipped", "maintenance-dim");
+            GtkWidget* value =
+                r.outcome == Result::Done
+                    ? label(cleanup ? bytes(reclaimable(offered_, r.id)) : "Installed", "maintenance-dim")
+                : r.outcome == Result::Failed ? label(r.partly ? "Some failed" : "Failed", "maintenance-alert")
+                                              : label("Skipped", "maintenance-dim");
             GtkWidget* error = r.error.empty() ? nullptr : wrapped(r.error, "maintenance-dim");
             if (error)
                 gtk_label_set_selectable(GTK_LABEL(error), TRUE);
@@ -1110,7 +1167,7 @@ namespace fenriz::maintenance {
         for (const std::string& text : follow_ups_)
             gtk_box_append(GTK_BOX(run_results_), wrapped(text, "maintenance-notice"));
 
-        if (closing_)
+        if (unattended())
             notify(title.c_str(), joined(follow_ups_, "\n").c_str());
     }
 
@@ -1135,6 +1192,8 @@ namespace fenriz::maintenance {
             gtk_box_append(GTK_BOX(buttons), button);
         }
         gtk_box_append(GTK_BOX(run_question_), buttons);
+        if (unattended())
+            notify("Maintenance has a question", question.text.c_str());
         // It waits for an answer, so a closed window has to come back.
         closing_ = false;
         gtk_window_present(GTK_WINDOW(window_));

@@ -23,12 +23,14 @@ namespace fenriz::maintenance {
         std::vector<std::string> files;     // paths, without their signatures
         std::vector<std::string> abandoned; // folders of interrupted downloads, which only root can look into
         int64_t size = 0;                   // bytes, of the files with their signatures
+        bool operator==(const OldPackages&) const = default;
     };
 
     // What AUR helpers leave behind after building.
     struct BuildFiles {
         std::vector<std::string> dirs;
         int64_t size = 0; // bytes on disk
+        bool operator==(const BuildFiles&) const = default;
     };
 
     struct Cleanup {
@@ -40,6 +42,7 @@ namespace fenriz::maintenance {
         BuildFiles build_files;
         std::vector<Item> runtimes; // Flatpak runtimes no app needs
         int64_t runtimes_size = 0;
+        bool operator==(const Cleanup&) const = default;
     };
     // Reads the package database and walks the caches; call it off the main thread. What cannot be read is logged and
     // left out.
@@ -55,5 +58,8 @@ namespace fenriz::maintenance {
                                         const std::map<std::string, std::string>& installed);
 
     BuildFiles find_build_files();
+
+    // Lets the owner change every folder in `dir`. Go and others write-protect the ones they download into.
+    void make_writable(const std::string& dir);
 
 } // namespace fenriz::maintenance

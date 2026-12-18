@@ -2,8 +2,9 @@
 Description=Check for updates and maintenance every four hours
 
 [Timer]
-OnStartupSec=5min
-OnUnitInactiveSec=4h
+# by the clock, because the other kind of timer stands still while the computer sleeps
+OnCalendar=*-*-* 00/4:00:00
+Persistent=true
 RandomizedDelaySec=10min
 
 [Install]

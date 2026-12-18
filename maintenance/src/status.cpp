@@ -243,7 +243,8 @@ namespace fenriz::maintenance {
     bool stale(const Status& status, int64_t now, int64_t packages_changed) {
         constexpr int64_t MAX_AGE = 15 * 60;
         const int64_t checked = status.checked_at();
-        return status.failed() || now - checked > MAX_AGE || packages_changed > checked;
+        // A check from the future was made while the clock was wrong.
+        return status.failed() || now - checked > MAX_AGE || checked > now || packages_changed > checked;
     }
 
 } // namespace fenriz::maintenance

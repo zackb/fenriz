@@ -2,8 +2,10 @@
 
 #include <fwupd.h>
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -130,6 +132,27 @@ namespace fenriz::maintenance {
         return stripped;
     }
 
+    namespace {
+
+        // Gets a new list of releases where ours is old. fwupd does this by itself only if a timer is enabled that Arch
+        // leaves off, and answers from the old list without a word.
+        void refresh_remotes(Client& client) {
+            GError* err = nullptr;
+            g_autoptr(GPtrArray) remotes = fwupd_client_get_remotes(client.get(), nullptr, &err);
+            if (!remotes)
+                throw std::runtime_error(client.take(err).second);
+            for (guint i = 0; i < remotes->len; i++) {
+                auto* remote = static_cast<FwupdRemote*>(remotes->pdata[i]);
+                if (fwupd_remote_get_kind(remote) != FWUPD_REMOTE_KIND_DOWNLOAD ||
+                    !fwupd_remote_has_flag(remote, FWUPD_REMOTE_FLAG_ENABLED) || !fwupd_remote_needs_refresh(remote))
+                    continue;
+                if (!fwupd_client_refresh_remote(client.get(), remote, FWUPD_CLIENT_DOWNLOAD_FLAG_NONE, nullptr, &err))
+                    throw std::runtime_error("Could not get the list of firmware updates: " + client.take(err).second);
+            }
+        }
+
+    } // namespace
+
     Firmware check_firmware() {
         if (!installed())
             throw Unavailable{};
@@ -144,6 +167,11 @@ namespace fenriz::maintenance {
             throw std::runtime_error(what);
         }
 
+        const std::span all(reinterpret_cast<FwupdDevice**>(devices->pdata), devices->len);
+        if (std::ranges::any_of(
+                all, [](FwupdDevice* d) { return fwupd_device_has_flag(d, FWUPD_DEVICE_FLAG_UPDATABLE) != FALSE; }))
+            refresh_remotes(client);
+
         for (guint i = 0; i < devices->len; i++) {
             auto* device = static_cast<FwupdDevice*>(devices->pdata[i]);
             if (fwupd_device_get_update_state(device) == FWUPD_UPDATE_STATE_NEEDS_REBOOT)
@@ -151,10 +179,10 @@ namespace fenriz::maintenance {
             if (!fwupd_device_has_flag(device, FWUPD_DEVICE_FLAG_UPDATABLE))
                 continue;
             GPtrArray* releases = fwupd_client_get_upgrades(client.get(), fwupd_device_get_id(device), nullptr, &err);
-            if (!releases) { // almost always "nothing to do"
-                g_debug("firmware: %s: %s",
-                        fwupd_device_get_name(device),
-                        client.take(std::exchange(err, nullptr)).second.c_str());
+            if (!releases) {
+                const auto [code, what] = client.take(std::exchange(err, nullptr));
+                if (code != FWUPD_ERROR_NOTHING_TO_DO && code != FWUPD_ERROR_NOT_SUPPORTED)
+                    g_warning("firmware: %s: %s", fwupd_device_get_name(device), what.c_str());
                 continue;
             }
             if (releases->len > 0) {
@@ -291,7 +319,7 @@ namespace fenriz::maintenance {
             fail(client, err);
 
         std::string failures;
-        size_t declined = 0;
+        size_t declined = 0, installed = 0;
         for (size_t i = 0; i < items.size(); i++) {
             const double share = 1.0 / static_cast<double>(items.size());
             Flash flash{observer, client.get(), static_cast<double>(i) * share, share, items[i].name};
@@ -304,6 +332,7 @@ namespace fenriz::maintenance {
                                  &flash);
             try {
                 flash_device(client, items[i], flash);
+                installed++;
             } catch (const Declined&) {
                 declined++;
                 observer.log("skipped");
@@ -313,6 +342,8 @@ namespace fenriz::maintenance {
             g_signal_handlers_disconnect_by_data(client.get(), &flash);
             observer.notice("");
         }
+        if (!failures.empty() && installed)
+            throw PartlyDone(failures);
         if (!failures.empty())
             throw std::runtime_error(failures);
         if (declined == items.size())

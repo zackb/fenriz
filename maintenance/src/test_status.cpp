@@ -107,6 +107,7 @@ static void ages() {
     assert(!stale(s, 200, 50));
     assert(stale(s, 200, 150)); // pacman ran since
     assert(stale(s, 100 + 16 * 60, 50));
+    assert(stale(s, 50, 20)); // the clock was ahead then
     s.update(AUR, {State::Error, 0, "offline", {}});
     assert(stale(s, 200, 50));
 }
