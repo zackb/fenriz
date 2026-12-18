@@ -3,6 +3,7 @@
 #include <gio/gio.h>
 
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -38,17 +39,28 @@ namespace fenriz::maintenance {
     class Slice : public Observer {
     public:
         Slice(Observer& all, double base, double share) : all_(all), base_(base), share_(share) {}
+        ~Slice() override { g_clear_object(&token_); }
+        Slice(const Slice&) = delete;
+        Slice& operator=(const Slice&) = delete;
         void progress(double fraction, const std::string& text) override;
         void notice(const std::string& text) override { all_.notice(text); }
         void follow_up(const std::string& text) override { all_.follow_up(text); }
-        void stoppable(GCancellable* token) override { all_.stoppable(token); }
+        void stoppable(GCancellable* token) override {
+            if (token)
+                g_set_object(&token_, token);
+            all_.stoppable(token);
+        }
         void log(const std::string& line) override { all_.log(line); }
         int ask(const Question& question) override { return all_.ask(question); }
+
+        // The user cancelled this part, if maybe too late to stop it.
+        bool cancelled() const { return token_ && g_cancellable_is_cancelled(token_); }
 
     private:
         Observer& all_;
         double base_, share_;
         double done_ = 0;
+        GCancellable* token_ = nullptr; // the last one offered
     };
 
     // The user said no, at a question or at the password prompt.
@@ -56,6 +68,11 @@ namespace fenriz::maintenance {
 
     // The user cancelled the run. Nothing after this step starts.
     struct Stopped {};
+
+    // Some items failed, but not all of them.
+    struct PartlyDone : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
 
     // Both install exactly the listed items. They block, and throw Declined, Stopped, or std::runtime_error with a
     // message fit to show. What was installed before a failure stays installed.
@@ -82,6 +99,7 @@ namespace fenriz::maintenance {
         std::string id;
         Outcome outcome = Done;
         std::string error;
+        bool partly = false; // failed, with some of it installed
         bool operator==(const Result&) const = default;
     };
 

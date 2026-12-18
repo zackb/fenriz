@@ -14,6 +14,7 @@
 #include "aur.hpp"
 #include "process.hpp"
 #include "srcinfo.hpp"
+#include "system.hpp"
 
 namespace fenriz::maintenance {
 
@@ -60,6 +61,41 @@ namespace fenriz::maintenance {
             fs::rename(part, dir);
         }
 
+        // Every object is there and readable.
+        bool intact(const std::string& dir) {
+            try {
+                git(dir, {"fsck", "--no-dangling", "--no-progress"});
+                return true;
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        }
+
+        // Removes what a build left behind. What cannot be removed is only logged.
+        void tidy(const std::string& dir) {
+            std::error_code err;
+            fs::remove(dir + "/.git/index.lock", err); // only a git that was killed leaves one
+            make_writable(dir);
+            try {
+                git(dir, {"clean", "-dffxq"});
+            } catch (const std::exception& e) {
+                g_warning("aur: %s: %s", dir.c_str(), e.what());
+            }
+        }
+
+        // What makepkg says it is doing, or nothing.
+        std::string phase(const std::string& line) {
+            std::string text;
+            if (line.starts_with("==> ") && !line.starts_with("==> ERROR") && !line.starts_with("==> WARNING") &&
+                !line.starts_with("==> Making package") && !line.starts_with("==> Finished making"))
+                text = line.substr(4);
+            else if (line.starts_with("  -> Downloading ") || line.starts_with("  -> Cloning "))
+                text = line.substr(5);
+            while (text.ends_with('.'))
+                text.pop_back();
+            return text;
+        }
+
         std::string arch() {
             const PacmanConfig config = PacmanConfig::load();
             return config.architectures.empty() ? "x86_64" : config.architectures.front();
@@ -73,13 +109,17 @@ namespace fenriz::maintenance {
             }
         }
 
-        // The newest commit that built `version`, or nothing.
+        // The commit that `version` was installed from, or nothing. A version can span several commits. It is not known
+        // which of them it was, so this takes the first, and what the others changed counts as new.
         std::string find_version(const std::string& dir, const std::string& version) {
             std::istringstream commits(git(dir, {"log", "--format=%H", "--max-count=100", BRANCH, "--", ".SRCINFO"}));
+            std::string found;
             for (std::string commit; std::getline(commits, commit);)
                 if (version_at(dir, commit) == version)
-                    return commit;
-            return {};
+                    found = commit;
+                else if (!found.empty())
+                    break;
+            return found;
         }
 
         Changes changes_of(const Item& item, const std::string& url) {
@@ -94,6 +134,8 @@ namespace fenriz::maintenance {
                           "--no-ext-diff",
                           "--no-textconv",
                           "--no-color",
+                          "--src-prefix=a/", // whatever the user's git config says
+                          "--dst-prefix=b/",
                           installed.empty() ? EMPTY_TREE : installed,
                           commit,
                           "--",
@@ -109,14 +151,13 @@ namespace fenriz::maintenance {
 
         struct Build {
             std::string base, commit, dir;
-            std::vector<std::string> names; // the packages to update
             SrcInfo info;
         };
 
         // What a build still needs, seen from what is installed right now.
         struct Needs {
             std::vector<std::string> repo; // dependencies the repositories have
-            std::set<std::string> first;   // bases among `pending` that have to be installed before it
+            std::set<std::string> first;   // bases among `pending` that should be installed before it
         };
 
         Needs needs_of(const Build& build, const std::vector<Build>& pending, const PacmanConfig& config) {
@@ -128,8 +169,6 @@ namespace fenriz::maintenance {
 
             Needs needs;
             for (const std::string& dependency : wanted) {
-                if (alpm_find_satisfier(alpm_db_get_pkgcache(alpm.local()), dependency.c_str()))
-                    continue;
                 const std::string name = dependency_name(dependency);
                 const auto offers = [&name](const Build& b) {
                     return std::ranges::any_of(b.info.packages, [&name](const SrcInfo::Package& p) {
@@ -140,7 +179,9 @@ namespace fenriz::maintenance {
                 if (offers(build)) // a split package that needs its sibling
                     continue;
                 if (const auto it = std::ranges::find_if(pending, offers); it != pending.end())
-                    needs.first.insert(it->base);
+                    needs.first.insert(it->base); // even if the old one would do, to build against the new one
+                else if (alpm_find_satisfier(alpm_db_get_pkgcache(alpm.local()), dependency.c_str()))
+                    continue;
                 else if (alpm_find_dbs_satisfier(alpm.get(), alpm.repos(), dependency.c_str()))
                     needs.repo.push_back(dependency);
                 else
@@ -169,6 +210,7 @@ namespace fenriz::maintenance {
         // Builds and returns the files to install.
         std::vector<std::string>
             make_packages(const Build& build, const PacmanConfig& config, Observer& observer, GCancellable* token) {
+            tidy(build.dir);
             git(build.dir, {"checkout", "--quiet", "--force", "--detach", build.commit});
             const std::string out = build.dir + "/.fenriz-packages";
             fs::remove_all(out);
@@ -178,9 +220,11 @@ namespace fenriz::maintenance {
             const int status = run_command(
                 {{"makepkg", "--force", "--cleanbuild", "--noconfirm", "--noprogressbar", "--nocolor"},
                  build.dir,
-                 {{"PKGDEST", out}}},
+                 {{"PKGDEST", out}, {"LC_ALL", "C.UTF-8"}}}, // its messages are read below
                 [&](const std::string& line) {
                     observer.log(line);
+                    if (const std::string doing = phase(line); !doing.empty())
+                        observer.progress(0, "Building " + build.base + ": " + doing);
                     if (const size_t at = line.find("ERROR: "); at != std::string::npos && error.empty())
                         error = line.substr(at + 7);
                 },
@@ -217,6 +261,11 @@ namespace fenriz::maintenance {
                                Observer& observer,
                                GCancellable* token) {
             constexpr double NEEDS = 0.1, BUILT = 0.9;
+            // Sources can be large, and the next update needs others.
+            struct Tidy {
+                const std::string& dir;
+                ~Tidy() { tidy(dir); }
+            } const after{build.dir};
             if (!dependencies.empty()) {
                 Slice slice(observer, 0, NEEDS);
                 root.install_dependencies(dependencies, slice, token);
@@ -228,8 +277,6 @@ namespace fenriz::maintenance {
             Slice slice(observer, BUILT, 1 - BUILT);
             root.install_files(files, slice, token);
             observer.stoppable(token);
-            // Sources can be large, and the next update needs others.
-            git(build.dir, {"clean", "-dffxq"});
         }
 
     } // namespace
@@ -237,7 +284,7 @@ namespace fenriz::maintenance {
     bool is_routine(const std::string& diff) {
         static const std::regex version(R"(\s*(pkgver|pkgrel|epoch)=['"]?[A-Za-z0-9._+~]+['"]?\s*)");
         static const std::regex checksum(
-            R"(\s*((sha224|sha256|sha384|sha512|b2)sums(_[a-z0-9_]+)?=\()?(\s*['"]?[0-9a-fA-F]{56,128}['"]?)*\s*\)?\s*)");
+            R"(\s*((sha224|sha256|sha384|sha512|b2)sums(_[a-z0-9_]+)?=\()?(\s*(['"])[0-9a-fA-F]{56,128}\5)*\s*\)?\s*)");
         std::istringstream lines(diff);
         bool header = true;
         for (std::string line; std::getline(lines, line);) {
@@ -267,7 +314,16 @@ namespace fenriz::maintenance {
             try {
                 if (!is_package_name(item.base))
                     throw std::runtime_error("unknown package base");
-                out[item.base] = changes_of(item, url);
+                try {
+                    out[item.base] = changes_of(item, url);
+                } catch (const std::runtime_error&) {
+                    const std::string dir = checkout_dir(item.base);
+                    if (!fs::exists(dir) || intact(dir))
+                        throw;
+                    g_warning("aur: %s is damaged, getting it again", dir.c_str());
+                    fs::remove_all(dir);
+                    out[item.base] = changes_of(item, url);
+                }
             } catch (const std::exception& e) {
                 g_warning("aur: %s: %s", item.base.c_str(), e.what());
                 out[item.base].summary = std::string("Could not get the build instructions: ") + e.what();
@@ -288,16 +344,14 @@ namespace fenriz::maintenance {
         std::vector<Build> pending;
         const std::string machine = arch();
         for (const Item& item : items) {
-            if (const auto it = std::ranges::find(pending, item.base, &Build::base); it != pending.end()) {
-                it->names.push_back(item.name);
+            if (std::ranges::find(pending, item.base, &Build::base) != pending.end())
                 continue;
-            }
             if (item.commit.empty() || !is_package_name(item.base)) {
                 fail(item.name, "Its changes were not reviewed");
                 continue;
             }
             try {
-                Build b{item.base, item.commit, checkout_dir(item.base), {item.name}, {}};
+                Build b{item.base, item.commit, checkout_dir(item.base), {}};
                 b.info = parse_srcinfo(git(b.dir, {"show", b.commit + ":.SRCINFO"}), machine);
                 pending.push_back(std::move(b));
             } catch (const std::exception& e) {
@@ -319,7 +373,7 @@ namespace fenriz::maintenance {
         if (count)
             root.open(observer, token);
         observer.stoppable(token);
-        size_t declined = 0;
+        size_t declined = 0, installed = 0;
         for (size_t done = 0; !pending.empty(); done++) {
             if (g_cancellable_is_cancelled(token))
                 throw Stopped{};
@@ -327,14 +381,18 @@ namespace fenriz::maintenance {
             size_t next = 0;
             std::optional<Needs> needs;
             std::string problem;
-            for (size_t i = 0; i < pending.size() && !needs; i++) {
+            for (size_t i = 0; i < pending.size(); i++) {
                 try {
                     Needs n = needs_of(pending[i], pending, config);
-                    if (!n.first.empty() && i + 1 < pending.size())
-                        continue;
-                    next = n.first.empty() ? i : 0;
-                    needs = std::move(n);
+                    const bool ready = n.first.empty();
+                    if (ready || i == 0) {
+                        next = i;
+                        needs = std::move(n);
+                    }
+                    if (ready)
+                        break;
                 } catch (const std::exception& e) {
+                    needs.reset();
                     next = i;
                     problem = e.what();
                     break;
@@ -349,6 +407,7 @@ namespace fenriz::maintenance {
             Slice slice(observer, static_cast<double>(done) / count, 1.0 / count);
             try {
                 build_and_install(build, needs->repo, config, root, slice, token);
+                installed++;
             } catch (const Declined&) {
                 declined++;
                 observer.follow_up(build.base + " was not updated.");
@@ -356,6 +415,8 @@ namespace fenriz::maintenance {
                 fail(build.base, e.what());
             }
         }
+        if (!failures.empty() && installed)
+            throw PartlyDone(failures);
         if (!failures.empty())
             throw std::runtime_error(failures);
         if (declined && declined == count)

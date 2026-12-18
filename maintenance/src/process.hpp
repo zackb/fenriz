@@ -33,7 +33,8 @@ namespace fenriz::maintenance {
     };
 
     // Runs `command` to its end with nothing on stdin and returns its exit status, or -1 if it was killed or could not
-    // be started. Every line it prints goes to `on_line`. Cancelling `token` kills it and whatever it started.
+    // be started. Every line it prints goes to `on_line`. Cancelling `token` kills it and whatever it started; what it
+    // leaves running is killed too if it keeps the output open.
     int run_command(const Command& command,
                     const std::function<void(const std::string&)>& on_line,
                     GCancellable* token = nullptr);

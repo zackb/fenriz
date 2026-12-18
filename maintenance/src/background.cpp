@@ -93,11 +93,11 @@ namespace fenriz::maintenance {
     }
 
     int run_background() {
-        int64_t started;
-        do {
+        // Again if packages changed meanwhile, but not forever: a clock set back leaves them changed in the future.
+        for (int round = 0; round < 3; round++) {
             wait_for_pacman();
             const Status known = Status::load();
-            started = now();
+            const int64_t started = now();
             if (!stale(known, started, packages_changed()))
                 return 0;
             GNetworkMonitor* network = g_network_monitor_get_default();
@@ -110,7 +110,9 @@ namespace fenriz::maintenance {
             if (newly_pending(r.before, r.after) &&
                 notify(headline(r.after, !r.after.restart_boot.empty()).c_str(), summary(r.after).c_str(), 60))
                 activate_window();
-        } while (packages_changed() > started);
+            if (packages_changed() <= started)
+                break;
+        }
         return 0;
     }
 

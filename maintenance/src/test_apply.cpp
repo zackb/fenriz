@@ -81,6 +81,21 @@ int main() {
                                            {"c", Result::Cancelled, ""},
                                            {"d", Result::Cancelled, ""}}));
 
+    // Cancelled too late for the step that was running, but not for the rest.
+    {
+        g_autoptr(GCancellable) token = g_cancellable_new();
+        const auto late = run_steps(
+            steps,
+            [&token](const Step&, Observer& o) {
+                o.stoppable(token);
+                g_cancellable_cancel(token);
+                o.stoppable(nullptr);
+            },
+            r);
+        assert(late[0].outcome == Result::Done && late[1].outcome == Result::Cancelled &&
+               late[3].outcome == Result::Cancelled);
+    }
+
     assert(run_steps({}, {}, r).empty());
 
     // The AUR waits for Arch, when both are wanted.

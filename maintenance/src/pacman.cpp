@@ -141,6 +141,9 @@ namespace fenriz::maintenance {
             else if (!is_irrelevant(key))
                 config.unsupported.push_back(key);
         }
+        for (std::string* dir : {&config.root, &config.db_path})
+            if (!dir->ends_with('/'))
+                *dir += '/';
         return config;
     }
 

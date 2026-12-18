@@ -28,9 +28,10 @@ namespace fenriz::maintenance {
     bool restart_required(const Status& status) {
         utsname name{};
         uname(&name);
-        // pkgbase, not the directory: DKMS can leave an empty tree behind.
+        // Not just the directory: DKMS can leave an empty tree behind. Kernels built by hand have no pkgbase.
         const std::string modules = std::string("/usr/lib/modules/") + name.release;
-        if (!g_file_test((modules + "/pkgbase").c_str(), G_FILE_TEST_EXISTS))
+        if (!g_file_test((modules + "/pkgbase").c_str(), G_FILE_TEST_EXISTS) &&
+            !g_file_test((modules + "/modules.order").c_str(), G_FILE_TEST_EXISTS))
             return true;
         return !status.firmware_restart_boot.empty() && status.firmware_restart_boot == boot_id();
     }
@@ -159,6 +160,19 @@ namespace fenriz::maintenance {
             }
         }
         return found;
+    }
+
+    void make_writable(const std::string& dir) {
+        const auto open_up = [](const fs::path& d) {
+            std::error_code ignored;
+            fs::permissions(d, fs::perms::owner_all, fs::perm_options::add | fs::perm_options::nofollow, ignored);
+        };
+        std::error_code err;
+        // Each is opened up before it is entered.
+        open_up(dir);
+        for (auto f = fs::recursive_directory_iterator(dir, err); !err && f != fs::end(f); f.increment(err))
+            if (std::error_code ignored; fs::is_directory(f->symlink_status(ignored)))
+                open_up(f->path());
     }
 
     Cleanup find_cleanup() {

@@ -62,15 +62,7 @@ namespace fenriz::maintenance {
             observer.progress(static_cast<double>(i) / static_cast<double>(dirs.size()), "Deleting AUR build files");
             observer.log("deleting " + dirs[i]);
             std::error_code err;
-            // Go and others write-protect the folders they download into. Each is opened up before it is entered.
-            const auto open_up = [](const fs::path& dir) {
-                std::error_code ignored;
-                fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add | fs::perm_options::nofollow, ignored);
-            };
-            open_up(dirs[i]);
-            for (auto f = fs::recursive_directory_iterator(dirs[i], err); !err && f != fs::end(f); f.increment(err))
-                if (std::error_code ignored; fs::is_directory(f->symlink_status(ignored)))
-                    open_up(f->path());
+            make_writable(dirs[i]);
             fs::remove_all(dirs[i], err);
             failed += static_cast<bool>(err);
         }
@@ -109,10 +101,12 @@ namespace fenriz::maintenance {
                 result.outcome = Result::Cancelled;
                 observer.log("stopped");
             } catch (const std::exception& e) {
+                result.partly = dynamic_cast<const PartlyDone*>(&e);
                 result.outcome = Result::Failed;
                 result.error = e.what();
                 observer.log("failed: " + result.error);
             }
+            stopped |= slice.cancelled();
             observer.notice("");
             observer.stoppable(nullptr);
             results.push_back(std::move(result));

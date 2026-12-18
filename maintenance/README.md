@@ -8,7 +8,7 @@ firmware, and whether to restart. Works in any desktop; [fenriz](../README.md) i
 - **Review:** every change is listed before anything is installed, with Arch news on top. Choose per source, not per
   package: Arch does not support partial upgrades.
 - **Update:** Arch, AUR, Flatpak, then firmware, behind one progress bar. Anything unexpected, such as a package to
-  remove, is asked in plain language. Closing the window does not stop it.
+  remove, is asked in plain language. Closing the window does not stop it, and you are notified when it needs you.
 - **AUR:** shows what changed in the build scripts and builds exactly what you reviewed. An update is ticked for you
   only when nothing but the version and checksums changed.
 - **Free up space:** lists what can go and how much it frees: old package downloads, what yay and paru left behind,
@@ -21,7 +21,8 @@ that asks for your password.
 ## Background checks
 
 Turn them on under System. They look for updates every four hours and after pacman changes something, and notify once
-when something new turns up. They only check. Offline or on a metered connection they wait.
+when something new turns up. A check missed during sleep is made up for. They only check. Offline or on a metered
+connection they wait.
 
 ```sh
 systemctl --user list-timers fenriz-maintenance.timer    # when it runs next

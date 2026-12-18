@@ -2,12 +2,17 @@
 """A stand-in fwupd daemon, to exercise firmware updates without touching hardware.
 
 Run it on a private bus and point DBUS_SYSTEM_BUS_ADDRESS at that bus for the program under test.
-The argument picks what happens: ok, fde, detach, replug, battery, denied, fail or empty.
+The argument picks what happens: ok, fde, detach, replug, battery, denied, fail, empty, old (the update is only known
+once the list of releases is refreshed) or unreachable (and it cannot be).
 """
+import gzip
+import hashlib
 import http.server
+import json
 import os
 import sys
 import threading
+import time
 
 import gi
 
@@ -19,11 +24,21 @@ DEVICE = "0123456789abcdef0123456789abcdef01234567"
 PATH, NAME = "/", "org.freedesktop.fwupd"
 UPDATABLE, REQUIRE_AC, SUPPORTED, AFFECTS_FDE = 1 << 1, 1 << 3, 1 << 5, 1 << 45
 CAB = b"not really a cabinet"
+SIGNATURE = gzip.compress(
+    json.dumps(
+        {
+            "JcatVersionMajor": 0,
+            "JcatVersionMinor": 1,
+            "Items": [{"Id": "meta.xml", "Blobs": [{"Kind": 1, "Flags": 1, "Data": hashlib.sha256(CAB).hexdigest()}]}],
+        }
+    ).encode()
+)
 
 XML = """<node><interface name="org.freedesktop.fwupd">
 <method name="GetDevices"><arg type="aa{sv}" direction="out"/></method>
 <method name="GetUpgrades"><arg type="s" direction="in"/><arg type="aa{sv}" direction="out"/></method>
 <method name="GetRemotes"><arg type="aa{sv}" direction="out"/></method>
+<method name="UpdateMetadata"><arg type="s" direction="in"/><arg type="h" direction="in"/><arg type="h" direction="in"/></method>
 <method name="SetHints"><arg type="a{ss}" direction="in"/></method>
 <method name="SetFeatureFlags"><arg type="t" direction="in"/></method>
 <method name="Install"><arg type="s" direction="in"/><arg type="h" direction="in"/><arg type="a{sv}" direction="in"/></method>
@@ -40,6 +55,7 @@ XML = """<node><interface name="org.freedesktop.fwupd">
 </interface></node>"""
 
 version = "3.04"
+refreshed = MODE not in ("old", "unreachable")
 props = {
     "DaemonVersion": GLib.Variant("s", "2.1.10"),
     "Status": GLib.Variant("u", 1),
@@ -55,10 +71,11 @@ props = {
 
 class Cab(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        body = SIGNATURE if self.path.endswith(".jcat") else CAB
         self.send_response(200)
-        self.send_header("Content-Length", str(len(CAB)))
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(CAB)
+        self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -80,8 +97,6 @@ def device():
 
 
 def release():
-    import hashlib
-
     out = {
         "Version": GLib.Variant("s", "3.05"),
         "Summary": GLib.Variant("s", "Laptop firmware"),
@@ -150,13 +165,14 @@ def install(bus, call):
 
 
 def on_call(bus, sender, path, interface, method, args, call):
+    global refreshed
     print(method, flush=True)
     if method == "GetDevices" and MODE == "empty":
         call.return_dbus_error(f"{NAME}.NothingToDo", "No detected devices")
     elif method == "GetDevices":
         call.return_value(GLib.Variant("(aa{sv})", ([device()],)))
     elif method == "GetUpgrades":
-        if version == "3.05":
+        if version == "3.05" or not refreshed:
             call.return_dbus_error(f"{NAME}.NothingToDo", "No upgrades")
         else:
             call.return_value(GLib.Variant("(aa{sv})", ([release()],)))
@@ -165,9 +181,15 @@ def on_call(bus, sender, path, interface, method, args, call):
             "RemoteId": GLib.Variant("s", "fake"),
             "Type": GLib.Variant("u", 1),
             "Enabled": GLib.Variant("b", True),
-            "Uri": GLib.Variant("s", f"http://127.0.0.1:{server.server_port}/meta.xml"),
+            "Flags": GLib.Variant("t", 1),
+            "ModificationTime": GLib.Variant("t", int(time.time()) if refreshed else 1_000_000_000),
+            "RefreshInterval": GLib.Variant("t", 86400),
+            "Uri": GLib.Variant("s", f"http://127.0.0.1:{1 if MODE == 'unreachable' else server.server_port}/meta.xml"),
         }
         call.return_value(GLib.Variant("(aa{sv})", ([remote],)))
+    elif method == "UpdateMetadata":
+        refreshed = True
+        call.return_value(None)
     elif method == "Install":
         install(bus, call)
     else:

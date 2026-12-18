@@ -45,6 +45,8 @@ static void pacman_conf() {
                                                "Usage = Sync\n"
                                                "Usage = Search\n");
     assert(c.db_path == "/db/" && c.root == "/");
+    const PacmanConfig bare = PacmanConfig::parse("[options]\nRootDir = /mnt\nDBPath = /db\n");
+    assert(bare.db_path == "/db/" && bare.root == "/mnt/");
     assert((c.ignore_pkgs == std::vector<std::string>{"linux", "mesa"}));
     assert(c.parallel_downloads == 5);
     assert(c.check_space && !c.use_syslog && c.unsupported.empty());
@@ -97,6 +99,9 @@ static void routine_changes() {
     assert(!is_routine(head + "+sha256sums=('SKIP')\n"));
     assert(!is_routine(head + "+sha256sums=('" + sum + "') curl\n"));
     assert(!is_routine(head + "+source=(x)\n"));
+    // Takes no time to see through.
+    assert(!is_routine(head + "+" + std::string(1500, 'a') + "!\n"));
+    assert(!is_routine(head + "+  '" + std::string(1500, 'a') + "'!\n"));
     // Lines that look like the file header are changes too.
     assert(!is_routine(head + "--- evil\n") && !is_routine(head + "+++ evil\n"));
     assert(!is_routine("diff --git a/x.install b/x.install\nindex 1..2\n"));
@@ -129,7 +134,13 @@ static void news() {
     assert(last_upgrade("starting full system upgrade") == 0);
     assert(last_upgrade("[2026-12-08T07:00:00-0800] [PACMAN] starting full system upgrade\n"
                         "[2026-12-08T07:42:33-0800] [PACMAN] starting full system upgrade\n"
-                        "[2026-12-09T07:42:33-0800] [ALPM] upgraded x\n") == 1796744553);
+                        "[2026-12-09T07:42:33-0800] [ALPM] upgraded x\n"
+                        "[2026-12-09T07:42:34-0800] [ALPM] transaction completed\n"
+                        // Called off, and something else installed later.
+                        "[2026-12-10T07:00:00-0800] [PACMAN] Running 'pacman -Syu'\n"
+                        "[2026-12-10T07:00:01-0800] [PACMAN] starting full system upgrade\n"
+                        "[2026-12-11T07:00:00-0800] [PACMAN] Running 'pacman -S y'\n"
+                        "[2026-12-11T07:00:01-0800] [ALPM] transaction completed\n") == 1796744553);
 }
 
 static void release_notes() {
