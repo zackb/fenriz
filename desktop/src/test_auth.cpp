@@ -12,6 +12,10 @@ using fenriz::desktop::pam_result_unlocks;
 using fenriz::desktop::pam_service_installed;
 using fenriz::desktop::passive_service_persists;
 using fenriz::desktop::passive_services;
+using fenriz::desktop::PASSIVE_WORKER_FAILURE;
+using fenriz::desktop::PASSIVE_WORKER_SUCCESS;
+using fenriz::desktop::passive_worker_unlocks;
+using fenriz::desktop::run_passive_worker;
 
 namespace {
 
@@ -90,6 +94,19 @@ namespace {
         assert(!passive_service_persists(""));
     }
 
+    void test_only_worker_success_unlocks() {
+        for (int status = -1; status < 256; status++) {
+            assert(passive_worker_unlocks(true, status) == (status == PASSIVE_WORKER_SUCCESS));
+            assert(!passive_worker_unlocks(false, status)); // killed by a signal
+        }
+        assert(!passive_worker_unlocks(true, 0));
+    }
+
+    void test_worker_refuses_other_services() {
+        for (const char* service : {"", "fenriz-desktop", "other", "../pam.d/other"})
+            assert(run_passive_worker(service) == PASSIVE_WORKER_FAILURE);
+    }
+
 } // namespace
 
 int main() {
@@ -98,5 +115,7 @@ int main() {
     test_service_detection();
     test_passive_services();
     test_persistent_services();
+    test_only_worker_success_unlocks();
+    test_worker_refuses_other_services();
     return 0;
 }
