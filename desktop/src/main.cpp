@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 
+#include "auth.hpp"
 #include "background.hpp"
 #include "blur.hpp"
 #include "brightness.hpp"
@@ -372,6 +373,9 @@ namespace {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == fenriz::desktop::PASSIVE_WORKER_FLAG)
+        return fenriz::desktop::run_passive_worker(argv[2]);
+
     if (fenriz::print_version(argc, argv, "fenriz-desktop"))
         return 0;
 

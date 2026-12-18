@@ -2,14 +2,22 @@
 
 #include <algorithm>
 #include <atomic>
-#include <glib.h>
+#include <cerrno>
+#include <csignal>
+#include <cstdio>
+#include <gio/gio.h>
 #include <security/pam_appl.h>
+#include <sys/prctl.h>
 #include <thread>
 #include <unistd.h>
 
 namespace fenriz::desktop {
 
     bool pam_result_unlocks(int pam_result) { return pam_result == PAM_SUCCESS; }
+
+    bool passive_worker_unlocks(bool exited, int exit_status) {
+        return exited && exit_status == PASSIVE_WORKER_SUCCESS;
+    }
 
     bool pam_service_installed(const std::string& service) {
         if (service.empty() || service.find('/') != std::string::npos)
@@ -40,9 +48,17 @@ namespace fenriz::desktop {
         std::string service;
         std::string user;
         std::string password;
-        bool passive = false; // fingerprint or face: no secret to type, failure is not a rejection
+        bool passive = false;               // fingerprint or face: no secret to type, failure is not a rejection
+        bool in_worker = false;             // no main loop here: status is called in place
+        GSubprocess* worker = nullptr;      // passive attempts, in the desktop process
+        GDataInputStream* output = nullptr; // the worker's PAM messages, one per line
         int result = PAM_AUTH_ERR;
         std::string message;
+
+        ~AuthAttempt() {
+            g_clear_object(&output);
+            g_clear_object(&worker);
+        }
     };
 
     namespace {
@@ -63,7 +79,11 @@ namespace fenriz::desktop {
         }
 
         void post_status(const AttemptPtr& attempt, const char* text) {
-            if (attempt->status && text && *text)
+            if (!attempt->status || !text || !*text)
+                return;
+            if (attempt->in_worker)
+                attempt->status(text);
+            else
                 g_idle_add(deliver_status, new StatusPost{attempt, text});
         }
 
@@ -159,9 +179,82 @@ namespace fenriz::desktop {
             }).detach();
         }
 
+        void on_worker_line(GObject* source, GAsyncResult* res, gpointer data) {
+            std::unique_ptr<AttemptPtr> held(static_cast<AttemptPtr*>(data));
+            char* line = g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source), res, nullptr, nullptr);
+            if (!line) // end of output
+                return;
+            AuthAttempt& attempt = **held;
+            if (!attempt.cancelled && attempt.status && g_utf8_validate(line, -1, nullptr))
+                attempt.status(line);
+            g_free(line);
+            g_data_input_stream_read_line_async(
+                attempt.output, G_PRIORITY_DEFAULT, nullptr, on_worker_line, held.release());
+        }
+
+        void on_worker_exit(GObject* source, GAsyncResult* res, gpointer data) {
+            GSubprocess* worker = G_SUBPROCESS(source);
+            AuthAttempt& attempt = **static_cast<AttemptPtr*>(data);
+            if (g_subprocess_wait_finish(worker, res, nullptr)) {
+                const bool exited = g_subprocess_get_if_exited(worker);
+                if (passive_worker_unlocks(exited, exited ? g_subprocess_get_exit_status(worker) : -1))
+                    attempt.result = PAM_SUCCESS;
+                else
+                    attempt.message = "not recognised";
+            }
+            deliver(data);
+        }
+
+        // PAM modules can leak descriptors and cannot be interrupted, and the fingerprint service is
+        // re-armed for as long as the session is locked. A process per attempt bounds both.
+        bool start_worker(const AttemptPtr& attempt) {
+            GError* error = nullptr;
+            // /proc/self/exe still resolves after a package upgrade replaces the binary
+            attempt->worker = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE,
+                                               &error,
+                                               "/proc/self/exe",
+                                               PASSIVE_WORKER_FLAG,
+                                               attempt->service.c_str(),
+                                               nullptr);
+            if (!attempt->worker) {
+                g_warning("auth: cannot start %s: %s", attempt->service.c_str(), error->message);
+                g_error_free(error);
+                return false;
+            }
+            attempt->output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(attempt->worker));
+            g_data_input_stream_read_line_async(
+                attempt->output, G_PRIORITY_DEFAULT, nullptr, on_worker_line, new AttemptPtr(attempt));
+            g_subprocess_wait_async(attempt->worker, nullptr, on_worker_exit, new AttemptPtr(attempt));
+            return true;
+        }
+
         std::string current_user() { return g_get_user_name() ? g_get_user_name() : ""; }
 
     } // namespace
+
+    int run_passive_worker(const std::string& service) {
+        const auto& allowed = passive_services();
+        if (std::find(allowed.begin(), allowed.end(), service) == allowed.end())
+            return PASSIVE_WORKER_FAILURE;
+
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        // exec through /proc/self/exe would otherwise name this process, and its syslog lines, "exe"
+        program_invocation_short_name = const_cast<char*>("fenriz-desktop");
+        prctl(PR_SET_NAME, "fenriz-auth");
+
+        auto attempt = std::make_shared<AuthAttempt>();
+        attempt->service = service;
+        attempt->user = current_user();
+        attempt->passive = true;
+        attempt->in_worker = true;
+        attempt->status = [](std::string text) {
+            std::replace(text.begin(), text.end(), '\n', ' ');
+            std::puts(text.c_str());
+            std::fflush(stdout);
+        };
+        run_pam(attempt);
+        return pam_result_unlocks(attempt->result) ? PASSIVE_WORKER_SUCCESS : PASSIVE_WORKER_FAILURE;
+    }
 
     Authenticator::Authenticator(std::string service) : service_(std::move(service)) {}
 
@@ -173,9 +266,12 @@ namespace fenriz::desktop {
         if (current_)
             current_->cancelled = true;
         current_.reset();
-        for (const AttemptPtr& attempt : passive_)
+        for (const AttemptPtr& attempt : passive_) {
             attempt->cancelled = true;
-        // cancelled but still running attempts stay tracked: their device is still claimed.
+            if (attempt->running)
+                g_subprocess_force_exit(attempt->worker);
+        }
+        // cancelled attempts stay tracked until their worker exits: the device is claimed until then.
         std::erase_if(passive_, [](const AttemptPtr& a) { return !a->running; });
     }
 
@@ -211,8 +307,8 @@ namespace fenriz::desktop {
             attempt->passive = true;
             attempt->done = done;
             attempt->status = status;
-            passive_.push_back(attempt);
-            start(attempt);
+            if (start_worker(attempt))
+                passive_.push_back(attempt);
         }
     }
 
