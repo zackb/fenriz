@@ -482,7 +482,7 @@ window.fenriz-maintenance { background-color: @window_bg_color; }
 .fenriz-maintenance headerbar button:hover { background-color: alpha(currentColor, 0.08); }
 .fenriz-maintenance scrolledwindow { background: transparent; }
 .fenriz-maintenance :focus { outline: none; }
-.fenriz-maintenance :focus-visible { outline: 2px solid @fenriz_accent; outline-offset: -2px; }
+.fenriz-maintenance :focus:focus-visible { outline: 2px solid @fenriz_accent; outline-offset: -2px; }
 .fenriz-maintenance .maintenance-page { padding: 8px 24px 24px 24px; }
 .fenriz-maintenance .maintenance-headline { font-size: 1.8em; font-weight: 700; }
 .fenriz-maintenance .maintenance-checked { margin: 4px 0 20px 0; min-height: 20px; }

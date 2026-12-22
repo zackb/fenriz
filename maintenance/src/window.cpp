@@ -723,6 +723,7 @@ namespace fenriz::maintenance {
     }
 
     void Window::show_page(const char* name) {
+        gtk_window_set_focus_visible(GTK_WINDOW(window_), FALSE); // until a key is used
         const std::string page = name;
         gtk_stack_set_visible_child_name(GTK_STACK(stack_), name);
         gtk_widget_set_visible(back_, page == "review" || page == "changes" || page == "disk");
